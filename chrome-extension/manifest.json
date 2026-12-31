@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "メルカリせどり 判定＆警告パネル",
+  "version": "1.0.0",
+  "description": "商品ページに上限仕入額・想定利益・危険ワード（オークション/着払い/破損/滞留）を表示します。閲覧専用・外部送信なし。",
+  "permissions": ["storage"],
+  "content_scripts": [
+    {
+      "matches": ["https://jp.mercari.com/item/*"],
+      "css": ["content.css"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

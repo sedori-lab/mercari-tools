@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="./manifest.webmanifest">
+<title>メルカリせどり 一元ツールハブ</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --card: #161922;
+    --card-2: #1d212d;
+    --border: #2b3142;
+    --text: #eef1f7;
+    --muted: #9aa3b2;
+    --accent: #3b82f6;
+    --accent-hover: #2563eb;
+    --good: #22c55e;
+    --warn: #f59e0b;
+    --danger: #ef4444;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 20px 16px 64px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif;
+    line-height: 1.5;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; }
+  header {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px;
+    margin-bottom: 16px;
+  }
+  h1 { margin: 0; font-size: 22px; letter-spacing: -0.01em; }
+  .sub { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  .tabs {
+    display: flex; flex-wrap: wrap; gap: 8px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 10px;
+    margin-bottom: 18px;
+  }
+  .tab {
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    border-radius: 999px;
+    padding: 7px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .tab-pane { display: none; }
+  .tab-pane.active { display: block; }
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  .panel h2 {
+    margin: 0 0 12px;
+    font-size: 15px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
+  .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+  label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
+  input[type="text"], input[type="number"], select, textarea {
+    background: var(--card-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 13px;
+    outline: none;
+    font-family: inherit;
+  }
+  textarea { width: 100%; min-height: 92px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+  .checks { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; font-size: 13px; }
+  .checks label { flex-direction: row; align-items: center; gap: 6px; color: var(--text); cursor: pointer; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .chip {
+    background: var(--card-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 999px;
+    padding: 5px 12px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .chip.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button {
+    background: var(--accent);
+    color: #fff;
+    border: none;
+    border-radius: 8px;
+    padding: 7px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button:hover { background: var(--accent-hover); }
+  button.sec { background: var(--card-2); border: 1px solid var(--border); color: var(--text); }
+  button.sec:hover { border-color: var(--accent); }
+  button.danger { background: transparent; border: 1px solid var(--border); color: var(--danger); }
+  .url-list { display: flex; flex-direction: column; gap: 10px; }
+  .url-item {
+    background: var(--card-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 10px;
+    align-items: center;
+  }
+  @media (max-width: 640px) {
+    .url-item { grid-template-columns: 1fr; }
+    body { padding: 14px 12px 72px; }
+    h1 { font-size: 19px; }
+    .tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .tab { white-space: nowrap; flex-shrink: 0; }
+    button { padding: 9px 14px; font-size: 13px; }
+  }
+  .tag {
+    display: inline-block;
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(59,130,246,0.18);
+    color: #93c5fd;
+    margin-right: 6px;
+  }
+  .tag.sold { background: rgba(245,158,11,0.18); color: #fcd34d; }
+  .tag.good { background: rgba(34,197,94,0.18); color: #86efac; }
+  .tag.warn { background: rgba(245,158,11,0.18); color: #fcd34d; }
+  .q-title { font-size: 14px; font-weight: 600; }
+  .q-url { font-size: 11.5px; color: var(--muted); word-break: break-all; margin-top: 3px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .calc-result {
+    background: var(--card-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 14px;
+    display: flex; flex-wrap: wrap; gap: 20px; align-items: center;
+    margin-top: 12px; font-size: 13px;
+  }
+  .calc-result strong { font-size: 18px; color: var(--good); font-variant-numeric: tabular-nums; }
+  .card-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 14px;
+  }
+  .p-card {
+    background: var(--card-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .p-card img {
+    width: 100%;
+    aspect-ratio: 1;
+    object-fit: cover;
+    border-radius: 8px;
+    background: #0d1017;
+  }
+  .p-card h3 { margin: 0; font-size: 14px; line-height: 1.4; }
+  .p-card dl { margin: 0; display: grid; grid-template-columns: 1fr auto; gap: 4px; font-size: 12.5px; }
+  .p-card dt { color: var(--muted); }
+  .p-card dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  .profit { font-weight: 700; font-size: 15px; }
+  .profit.good { color: var(--good); }
+  .profit.warn { color: var(--warn); }
+  .profit.bad { color: var(--danger); }
+  .note { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.5; }
+  .p-card a { font-size: 11.5px; color: #93c5fd; word-break: break-all; margin-top: auto; }
+  pre {
+    background: #0b0d12;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+    overflow-x: auto;
+    font-size: 12px;
+    line-height: 1.55;
+    margin: 8px 0 0;
+  }
+  .step { border-left: 3px solid var(--accent); padding-left: 12px; margin-bottom: 16px; }
+  .step h3 { margin: 0 0 4px; font-size: 14px; }
+  .toast {
+    position: fixed; bottom: 20px; right: 20px;
+    background: #111827; border: 1px solid var(--border); color: var(--text);
+    padding: 10px 16px; border-radius: 8px; font-size: 13px;
+    opacity: 0; pointer-events: none; transition: opacity 0.2s;
+  }
+  .toast.show { opacity: 1; }
+  .empty { font-size: 13px; color: var(--muted); }
+  .watch-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>メルカリせどり 一元ツールハブ</h1>
+      <p class="sub">#1 Chrome拡張判定パネル ／ #2 弱いタイトル検索ランチャー ／ #4 候補カード管理 ／ #5 新着通知ボットをこの1フォルダで一元管理。</p>
+    </div>
+    <div class="actions">
+      <button class="sec" id="exportBtn">watchlist.json を保存</button>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="launcher">#2 弱いタイトル検索</button>
+    <button class="tab" data-tab="cards">#4 おすすめ候補カード</button>
+    <button class="tab" data-tab="setup">#1・#5 導入＆定期実行</button>
+  </nav>
+
+  <!-- TAB 1: LAUNCHER -->
+  <div class="tab-pane active" id="tab-launcher">
+    <section class="panel">
+      <h2>上限仕入額クイック計算（手数料10%＋プロモ5% = 係数0.85）</h2>
+      <div class="row">
+        <label>想定売値 (円) <input type="number" id="calcResale" value="14000" step="100"></label>
+        <label>送料目安 (円)
+          <select id="calcShipping">
+            <option value="750" selected>750円（コンパクト/ゆうパケプラス）</option>
+            <option value="850">850円（宅急便・アウター等）</option>
+          </select>
+        </label>
+        <label>目標利益下限 (円) <input type="number" id="calcMinProfit" value="3000" step="100"></label>
+      </div>
+      <div class="calc-result" id="calcOut"></div>
+    </section>
+
+    <section class="panel">
+      <h2>1. ブランド選択</h2>
+      <div class="chips" id="brandChips"></div>
+      <div class="row">
+        <label>カスタム品目ワード（任意） <input type="text" id="itemWord" placeholder="例: ダウン / スウェット"></label>
+        <label>価格上限 (円) <input type="number" id="priceMax" value="4999" min="300" step="100"></label>
+        <label>検索対象
+          <select id="statusSel">
+            <option value="on_sale" selected>販売中（仕入候補）</option>
+            <option value="sold_out">売り切れ（SOLD相場）</option>
+          </select>
+        </label>
+        <label>カテゴリ
+          <select id="categorySel">
+            <option value="2" selected>メンズ（すべて）</option>
+            <option value="">指定なし</option>
+          </select>
+        </label>
+      </div>
+      <div class="checks">
+        <label><input type="checkbox" id="chkShipping" checked> 送料込みのみ</label>
+        <label><input type="checkbox" id="chkCondition" checked> 状態良好のみ</label>
+        <label><input type="checkbox" id="chkNewest" checked> 新着順</label>
+        <label><input type="checkbox" id="chkExclude" checked> ノイズ除外（-キッズ -レディース -風 -タイプ）</label>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2><span>2. 生成された検索URL</span><span style="font-size:12px;color:var(--muted)" id="genCount"></span></h2>
+      <div class="url-list" id="urlList"></div>
+    </section>
+
+    <section class="panel">
+      <h2>
+        <span>3. 監視リスト（watcher.py 連携）</span>
+        <button class="sec" id="clearWatchBtn">すべてクリア</button>
+      </h2>
+      <div class="url-list" id="watchList"></div>
+    </section>
+  </div>
+
+  <!-- TAB 2: CANDIDATE CARDS -->
+  <div class="tab-pane" id="tab-cards">
+    <section class="panel">
+      <h2>
+        <span>おすすめ・判断待ちカード（5,000円未満・販売中）</span>
+        <div class="actions">
+          <select id="cardFilter">
+            <option value="all">すべて表示</option>
+            <option value="profit3000">利益3,000円以上のみ</option>
+            <option value="under5000">5,000円未満のみ</option>
+          </select>
+        </div>
+      </h2>
+      <div class="card-grid" id="cardGrid"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Chrome拡張（#1）でコピーしたカードJSONを追加</h2>
+      <p class="note" style="margin-bottom:8px;">商品ページの「せどり判定パネル」→「カードJSONコピー」を押して下に貼り付けると、カード一覧に追加されます（ブラウザ内保存）。</p>
+      <textarea id="importJson" placeholder='{"title":"商品名","url":"https://jp.mercari.com/item/m...","image":"","buy":3500,"resale":10000,"shipping":750,"status":"判断待ち","note":"メモ"}'></textarea>
+      <div class="actions" style="margin-top:8px;">
+        <button id="importCardBtn" type="button">カードに追加</button>
+        <button class="sec" id="resetCardsBtn" type="button">初期データに戻す</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- TAB 3: SETUP -->
+  <div class="tab-pane" id="tab-setup">
+    <section class="panel">
+      <h2>ワンパッケージ導入ガイド</h2>
+
+      <div class="step">
+        <h3>① Chrome拡張（#1 せどり判定パネル）を入れる</h3>
+        <p class="note">Chromeで <code>chrome://extensions</code> を開く → 右上「デベロッパーモード」ON → 「パッケージ化されていない拡張機能を読み込む」で、このフォルダ内の <code>chrome-extension</code> を選択します。商品ページを開くと右下に判定パネル（利益・上限仕入額・危険ワード警告・カードJSONコピー）が表示されます。</p>
+      </div>
+
+      <div class="step">
+        <h3>② 新着通知ボット（#5 watcher.py）の準備</h3>
+        <p class="note">同フォルダの <code>setup_watcher.bat</code> をダブルクリックすると、Playwrightの導入と安全なドライラン検証まで自動で実行します。</p>
+        <p class="note">Discord通知を使う場合は <code>config.example.env</code> を <code>.env</code> にコピーし、<code>DISCORD_WEBHOOK_URL</code> を記入してください（<code>watcher.py</code> が自動で読み込みます）。</p>
+      </div>
+
+      <div class="step">
+        <h3>③ 定期実行（Windowsタスクスケジューラ）</h3>
+        <p class="note">PowerShellで以下を実行すると、30分間隔で通知専用チェック（<code>watcher.py --once</code>）を登録できます。解除は <code>-Unregister</code> を付けます。</p>
+        <pre>powershell -ExecutionPolicy Bypass -File .\register_task.ps1</pre>
+        <pre>powershell -ExecutionPolicy Bypass -File .\register_task.ps1 -Unregister</pre>
+      </div>
+    </section>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const BRANDS = [
+  { id: "polo_sport", label: "POLO SPORT", variants: ["POLO SPORT", "ポロスポーツ", "ポロスポ", "RALPH LAUREN POLO SPORT"], defaultItem: "ダウン", defaultResale: 14000 },
+  { id: "stussy", label: "STUSSY", variants: ["STUSSY", "ステューシー", "スチューシー", "ステゥーシー"], defaultItem: "コーチジャケット", defaultResale: 7500 },
+  { id: "nike_acg", label: "NIKE ACG", variants: ["NIKE ACG", "ナイキ ACG", "ナイキエーシージー", "ACG ナイロン"], defaultItem: "アノラック", defaultResale: 9500 },
+  { id: "champion", label: "Champion", variants: ["Champion リバースウィーブ", "チャンピオン リバースウィーブ", "リバースウィーブ USA"], defaultItem: "スウェット", defaultResale: 11000 },
+  { id: "neighborhood", label: "NEIGHBORHOOD", variants: ["NEIGHBORHOOD", "ネイバーフッド", "ネイバーフット"], defaultItem: "ジャケット", defaultResale: 12000 },
+  { id: "hysteric", label: "HYSTERIC GLAMOUR", variants: ["HYSTERIC GLAMOUR", "ヒステリックグラマー", "ヒステリック", "ヒスグラ"], defaultItem: "スウェット", defaultResale: 12000 },
+  { id: "supreme", label: "Supreme", variants: ["Supreme", "シュプリーム", "シュプ"], defaultItem: "", defaultResale: 13000 },
+  { id: "wtaps", label: "WTAPS", variants: ["WTAPS", "ダブルタップス", "ダブルタップ"], defaultItem: "", defaultResale: 13000 },
+  { id: "bape", label: "A BATHING APE", variants: ["A BATHING APE", "BAPE", "アベイシングエイプ", "ベイプ"], defaultItem: "", defaultResale: 12000 },
+  { id: "undercover", label: "UNDERCOVER", variants: ["UNDERCOVER", "アンダーカバー", "アンカバ"], defaultItem: "", defaultResale: 13000 },
+  { id: "carhartt", label: "Carhartt", variants: ["Carhartt", "カーハート", "カーハート デトロイト"], defaultItem: "ジャケット", defaultResale: 11000 },
+  { id: "marmot", label: "Marmot", variants: ["Marmot", "マーモット"], defaultItem: "ダウン", defaultResale: 9500 },
+  { id: "coogi", label: "COOGI", variants: ["COOGI", "クージー"], defaultItem: "ニット", defaultResale: 14000 }
+];
+
+const DEFAULT_CARDS = [
+  {
+    title: "STUSSY 白コーチジャケット（背面クローバー）M",
+    url: "https://jp.mercari.com/item/m17632161253",
+    image: "file:///C:/Users/user/AppData/Local/Temp/claude/f228fc7f8b5b3a25/b54a1679-411f-45ce-91aa-49ea26b99635/scratchpad/img/17632161253_2.jpg",
+    buy: 2500,
+    resale: 6800,
+    shipping: 750,
+    status: "判断待ち・基準まで470円不足",
+    note: "白クローバーSのSOLDは6,800円、茶系Mは7,910円。2,030円以下なら利益3,000円に到達。"
+  },
+  {
+    title: "Champion リバースウィーブ YALE USA製・赤単タグ S",
+    url: "https://jp.mercari.com/item/m26502595800",
+    image: "file:///C:/Users/user/AppData/Local/Temp/claude/f228fc7f8b5b3a25/b54a1679-411f-45ce-91aa-49ea26b99635/scratchpad/img/26502595800_1.jpg",
+    buy: 4999,
+    resale: 9400,
+    shipping: 750,
+    status: "判断待ち・別プリント参考値",
+    note: "近いYALEのSOLDは6,800〜14,900円（中央値12,000円なら利益4,451円）。4,240円以下が安全圏。"
+  },
+  {
+    title: "90s POLO SPORT ハーフジップスウェット M",
+    url: "https://jp.mercari.com/item/m45193141616",
+    image: "file:///C:/Users/user/AppData/Local/Temp/claude/f228fc7f8b5b3a25/b54a1679-411f-45ce-91aa-49ea26b99635/scratchpad/img/45193141616_1.jpg",
+    buy: 3500,
+    resale: 7500,
+    shipping: 750,
+    status: "判断待ち・基準まで875円不足",
+    note: "送料込み・状態確認済み。2,625円以下で買えれば利益3,000円に到達。"
+  }
+];
+
+const EXCLUDE_WORDS = "-キッズ -レディース -風 -タイプ";
+const LS_WATCH = "mercari_tool_watchlist_v1";
+const LS_CARDS = "mercari_tool_cards_v1";
+
+let activeBrand = BRANDS[0];
+let watchItems = [];
+let cards = [];
+try { watchItems = JSON.parse(localStorage.getItem(LS_WATCH) || "[]"); } catch { watchItems = []; }
+try { cards = JSON.parse(localStorage.getItem(LS_CARDS) || "null") || [...DEFAULT_CARDS]; } catch { cards = [...DEFAULT_CARDS]; }
+
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(window.__tt);
+  window.__tt = setTimeout(() => el.classList.remove("show"), 1800);
+}
+
+// Tabs
+document.querySelectorAll(".tab").forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
+    document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+  };
+});
+
+function updateCalc() {
+  const resale = Number(document.getElementById("calcResale").value) || 0;
+  const shipping = Number(document.getElementById("calcShipping").value) || 750;
+  const minProfit = Number(document.getElementById("calcMinProfit").value) || 3000;
+  const net = Math.floor(resale * 0.85);
+  const maxBuy = net - shipping - minProfit;
+  document.getElementById("calcOut").innerHTML =
+    `<div>手取り（×0.85）: <strong>${net.toLocaleString()}円</strong></div>` +
+    `<div>利益${minProfit.toLocaleString()}円を残す上限仕入額: <strong style="color:${maxBuy > 0 ? 'var(--good)' : 'var(--danger)'}">${maxBuy.toLocaleString()}円以下</strong></div>`;
+}
+
+function buildUrl(keyword, opts) {
+  const p = new URLSearchParams();
+  p.set("keyword", keyword.trim());
+  p.set("status", opts.status === "on_sale" ? "on_sale" : "sold_out|trading");
+  if (opts.priceMax && opts.status === "on_sale") p.set("price_max", String(opts.priceMax));
+  if (opts.category) p.set("category_id", opts.category);
+  if (opts.shipping) p.set("shipping_payer_id", "2");
+  if (opts.condition) p.set("item_condition_id", "1,2,3");
+  if (opts.newest) { p.set("sort", "created_time"); p.set("order", "desc"); }
+  return `https://jp.mercari.com/search?${p.toString()}`;
+}
+
+function renderBrands() {
+  const box = document.getElementById("brandChips");
+  box.innerHTML = "";
+  BRANDS.forEach(b => {
+    const btn = document.createElement("button");
+    btn.className = "chip" + (b.id === activeBrand.id ? " active" : "");
+    btn.textContent = b.label;
+    btn.onclick = () => {
+      activeBrand = b;
+      document.getElementById("itemWord").value = b.defaultItem;
+      document.getElementById("calcResale").value = b.defaultResale;
+      updateCalc(); renderBrands(); renderUrls();
+    };
+    box.appendChild(btn);
+  });
+}
+
+function renderUrls() {
+  const itemWord = document.getElementById("itemWord").value.trim();
+  const opts = {
+    priceMax: Number(document.getElementById("priceMax").value) || 4999,
+    status: document.getElementById("statusSel").value,
+    category: document.getElementById("categorySel").value,
+    shipping: document.getElementById("chkShipping").checked,
+    condition: document.getElementById("chkCondition").checked,
+    newest: document.getElementById("chkNewest").checked,
+    exclude: document.getElementById("chkExclude").checked
+  };
+  const list = document.getElementById("urlList");
+  list.innerHTML = "";
+  const entries = [];
+  activeBrand.variants.forEach(v => {
+    const kw = [v, itemWord, opts.exclude ? EXCLUDE_WORDS : ""].filter(Boolean).join(" ");
+    entries.push({ label: `${v}${itemWord ? " " + itemWord : ""}`, kw, status: opts.status });
+  });
+  if (itemWord) {
+    const v0 = activeBrand.variants[1] || activeBrand.variants[0];
+    const kw = [v0, opts.exclude ? EXCLUDE_WORDS : ""].filter(Boolean).join(" ");
+    entries.push({ label: `${v0}（ブランド名のみ・弱いタイトル狙い）`, kw, status: opts.status });
+  }
+  document.getElementById("genCount").textContent = `${entries.length} 件`;
+
+  entries.forEach(e => {
+    const url = buildUrl(e.kw, opts);
+    const el = document.createElement("div");
+    el.className = "url-item";
+    el.innerHTML = `
+      <div>
+        <span class="tag ${e.status === 'sold_out' ? 'sold' : ''}">${e.status === 'sold_out' ? 'SOLD相場' : '販売中'}</span>
+        <span class="q-title">${e.label}</span>
+        <div class="q-url">${url}</div>
+      </div>
+      <div class="actions">
+        <a href="${url}" target="_blank" rel="noopener"><button type="button">開く</button></a>
+        <button type="button" class="sec" data-copy>コピー</button>
+        ${e.status === 'on_sale' ? '<button type="button" class="sec" data-watch>＋監視</button>' : ''}
+      </div>`;
+    el.querySelector("[data-copy]").onclick = () => navigator.clipboard.writeText(url).then(() => toast("URLをコピーしました"));
+    const wb = el.querySelector("[data-watch]");
+    if (wb) {
+      wb.onclick = () => {
+        watchItems.push({
+          name: e.label, url,
+          max_price: opts.priceMax,
+          target_resale: Number(document.getElementById("calcResale").value) || activeBrand.defaultResale,
+          shipping_cost: Number(document.getElementById("calcShipping").value) || 750,
+          min_profit: Number(document.getElementById("calcMinProfit").value) || 3000,
+          exclude_keywords: ["キッズ", "レディース", "子供", "ジュニア", "破損", "難あり", "ジャンク", "訳あり"]
+        });
+        localStorage.setItem(LS_WATCH, JSON.stringify(watchItems));
+        renderWatch();
+        toast("監視リストに追加しました");
+      };
+    }
+    list.appendChild(el);
+  });
+}
+
+function renderWatch() {
+  const box = document.getElementById("watchList");
+  box.innerHTML = "";
+  if (!watchItems.length) {
+    box.innerHTML = '<div class="empty">まだ追加されていません。「＋監視」から追加し、「watchlist.json を保存」で watcher.py と連携できます。</div>';
+    return;
+  }
+  watchItems.forEach((w, idx) => {
+    const maxBuy = Math.floor(w.target_resale * 0.85) - (w.shipping_cost || 750) - (w.min_profit || 3000);
+    const el = document.createElement("div");
+    el.className = "url-item";
+    el.innerHTML = `
+      <div>
+        <div class="q-title">${w.name}</div>
+        <div class="watch-meta">上限: ¥${Number(w.max_price).toLocaleString()} / 想定売値: ¥${Number(w.target_resale).toLocaleString()} / 目標仕入上限: ¥${maxBuy.toLocaleString()}</div>
+        <div class="q-url">${w.url}</div>
+      </div>
+      <div class="actions"><button type="button" class="danger" data-del>削除</button></div>`;
+    el.querySelector("[data-del]").onclick = () => {
+      watchItems.splice(idx, 1);
+      localStorage.setItem(LS_WATCH, JSON.stringify(watchItems));
+      renderWatch();
+    };
+    box.appendChild(el);
+  });
+}
+
+function renderCards() {
+  const filter = document.getElementById("cardFilter").value;
+  const grid = document.getElementById("cardGrid");
+  grid.innerHTML = "";
+  const shown = cards.filter(c => {
+    const profit = Math.floor(c.resale * 0.85) - c.buy - (c.shipping || 750);
+    if (filter === "profit3000") return profit >= 3000;
+    if (filter === "under5000") return c.buy < 5000;
+    return true;
+  });
+  if (!shown.length) {
+    grid.innerHTML = '<div class="empty">条件に一致するカードがありません。</div>';
+    return;
+  }
+  shown.forEach((c, idx) => {
+    const profit = Math.floor(c.resale * 0.85) - c.buy - (c.shipping || 750);
+    const pcls = profit >= 3000 ? "good" : profit >= 2000 ? "warn" : "bad";
+    const el = document.createElement("div");
+    el.className = "p-card";
+    el.innerHTML = `
+      ${c.image ? `<img src="${c.image}" alt="${c.title}" onerror="this.style.display='none'">` : ''}
+      <span class="tag ${profit >= 3000 ? 'good' : 'warn'}">${c.status || '判断待ち'}</span>
+      <h3>${c.title}</h3>
+      <dl>
+        <dt>販売金額</dt><dd>${Number(c.buy).toLocaleString()}円</dd>
+        <dt>再販価格</dt><dd>${Number(c.resale).toLocaleString()}円</dd>
+        <dt>想定利益</dt><dd class="profit ${pcls}">${profit.toLocaleString()}円</dd>
+      </dl>
+      ${c.note ? `<p class="note">${c.note}</p>` : ''}
+      <a href="${c.url}" target="_blank" rel="noopener">${c.url}</a>
+      <div class="actions"><button type="button" class="danger" data-rm>削除</button></div>`;
+    el.querySelector("[data-rm]").onclick = () => {
+      const realIdx = cards.indexOf(c);
+      if (realIdx >= 0) cards.splice(realIdx, 1);
+      localStorage.setItem(LS_CARDS, JSON.stringify(cards));
+      renderCards();
+    };
+    grid.appendChild(el);
+  });
+}
+
+document.getElementById("importCardBtn").onclick = () => {
+  try {
+    const obj = JSON.parse(document.getElementById("importJson").value.trim());
+    if (!obj.title || !obj.url) throw new Error("title と url が必須です");
+    cards.unshift({
+      title: obj.title,
+      url: obj.url,
+      image: obj.image || "",
+      buy: Number(obj.buy) || 0,
+      resale: Number(obj.resale) || 0,
+      shipping: Number(obj.shipping) || 750,
+      status: obj.status || "判断待ち",
+      note: obj.note || ""
+    });
+    localStorage.setItem(LS_CARDS, JSON.stringify(cards));
+    document.getElementById("importJson").value = "";
+    renderCards();
+    toast("カードを追加しました");
+  } catch (e) {
+    toast("JSON形式を確認してください: " + e.message);
+  }
+};
+
+document.getElementById("resetCardsBtn").onclick = () => {
+  cards = [...DEFAULT_CARDS];
+  localStorage.setItem(LS_CARDS, JSON.stringify(cards));
+  renderCards();
+  toast("初期カードに戻しました");
+};
+
+document.getElementById("exportBtn").onclick = () => {
+  const data = JSON.stringify({ poll_interval_seconds: 900, delay_between_queries_seconds: 12, items: watchItems }, null, 2);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([data], { type: "application/json" }));
+  a.download = "watchlist.json";
+  a.click();
+  toast("watchlist.json を保存しました");
+};
+
+document.getElementById("clearWatchBtn").onclick = () => {
+  watchItems = [];
+  localStorage.setItem(LS_WATCH, JSON.stringify(watchItems));
+  renderWatch();
+};
+
+["calcResale", "calcShipping", "calcMinProfit"].forEach(id => document.getElementById(id).addEventListener("input", updateCalc));
+["itemWord", "priceMax", "statusSel", "categorySel", "chkShipping", "chkCondition", "chkNewest", "chkExclude"].forEach(id => document.getElementById(id).addEventListener("input", renderUrls));
+document.getElementById("cardFilter").addEventListener("change", renderCards);
+
+document.getElementById("itemWord").value = activeBrand.defaultItem;
+document.getElementById("calcResale").value = activeBrand.defaultResale;
+updateCalc(); renderBrands(); renderUrls(); renderWatch(); renderCards();
+
+// クラウド配信時（GitHub Pages等）は同階層の JSON を自動同期
+if (location.protocol.startsWith("http")) {
+  fetch("./cards.json").then(r => r.ok ? r.json() : null).then(remote => {
+    if (Array.isArray(remote) && remote.length && !localStorage.getItem(LS_CARDS)) {
+      cards = remote;
+      renderCards();
+    }
+  }).catch(() => {});
+  fetch("./watchlist.json").then(r => r.ok ? r.json() : null).then(remote => {
+    if (remote && Array.isArray(remote.items) && !watchItems.length) {
+      watchItems = remote.items;
+      renderWatch();
+    }
+  }).catch(() => {});
+}
+</script>
+</body>
+</html>
