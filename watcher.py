@@ -43,7 +43,7 @@ DEFAULT_MIN_PROFIT = 3000
 RECENT_KEEP = 30
 SEEN_KEEP_PER_RULE = 600
 PAGE_TIMEOUT_MS = 30_000
-RESULTS_TIMEOUT_MS = 25_000
+RESULTS_TIMEOUT_MS = 45_000  # 混んでいると25秒以上かかることがある（2027-01-02 確認）
 
 REGION_TEXT = "国/地域を選択してください"
 ALL_EMPTY_MESSAGE = "すべての検索が0件でした（検索結果を取れていない可能性があります）"
@@ -360,14 +360,17 @@ class MercariBrowser:
         これはサイトが用意している表示地域の切り替えで、購入などの操作ではない。
         """
         try:
-            native = page.locator("select").filter(has=page.locator("option", has_text="日本"))
-            if native.count():
-                native.first.select_option(label="日本")
-            else:
-                page.get_by_text("アメリカ合衆国", exact=True).first.click(timeout=5000)
-                page.get_by_text("日本", exact=True).last.click(timeout=5000)
-            page.get_by_role("button", name="続ける").first.click(timeout=5000)
+            # 画面幅ごとに同じバナーが2つあり、片方は隠れている。見えている方を使う（2027-01-02 確認）
+            select = page.locator('select[aria-label="国/地域を選択"]:visible').first
+            select.select_option(value="jp", timeout=8000)
+            page.wait_for_timeout(500)
+            banner = page.locator('[role="banner"]:visible', has=select)
+            cont = banner.get_by_text("続ける", exact=True)
+            if cont.count():
+                cont.first.click(timeout=8000)
+            page.wait_for_load_state("domcontentloaded", timeout=PAGE_TIMEOUT_MS)
             page.wait_for_timeout(2000)
+            print(f"  地域を選んだ後のURL: {page.url[:120]}")
             return True
         except Exception as exc:
             print(f"  地域の切り替えに失敗しました: {str(exc).splitlines()[0][:120]}")
@@ -391,8 +394,12 @@ class MercariBrowser:
                 if self._choose_japan(page):
                     status, body = self._open(page, url)
             if NO_RESULTS_TEXT in body and not page.query_selector('[data-testid="item-cell"]'):
-                self._debug(page, "no-results", status, body)
-                return []
+                # 読み込みの途中で一瞬「出品された商品がありません」が出ることがあるため、少し待って確かめ直す
+                try:
+                    page.wait_for_selector('[data-testid="item-cell"] [data-testid="thumbnail-item-name"]', timeout=6000)
+                except Exception:
+                    self._debug(page, "no-results", status, body)
+                    return []
             page.wait_for_timeout(800)  # 画像や価格が入りきるまで少し待つ
             rows = page.evaluate(EXTRACT_JS)
             if rows and not any(listing_from_tile(r) for r in rows) and any("$" in str(r.get("price", "")) for r in rows):
