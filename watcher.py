@@ -45,7 +45,7 @@ SEEN_KEEP_PER_RULE = 600
 PAGE_TIMEOUT_MS = 30_000
 RESULTS_TIMEOUT_MS = 45_000  # 混んでいると25秒以上かかることがある（2027-01-02 確認）
 
-REGION_TEXT = "国/地域を選択してください"
+USD_MESSAGE = "価格がドル表示でした（海外のサーバーからは円の価格が読めません。家のPCで動かしてください）"
 ALL_EMPTY_MESSAGE = "すべての検索が0件でした（検索結果を取れていない可能性があります）"
 NO_RESULTS_TEXT = "出品された商品がありません"
 BLOCK_PATTERNS = (
@@ -353,46 +353,10 @@ class MercariBrowser:
             raise BlockedError(f"アクセス制限を検知しました（HTTP {status}）")
         return status, body
 
-    def _choose_japan(self, page) -> bool:
-        """海外の回線から開くと出る「国/地域を選択してください」で「日本」を選ぶ。
-
-        GitHub のサーバー（米国）から開くと、価格が US$ で表示され、円の価格が読めない。
-        これはサイトが用意している表示地域の切り替えで、購入などの操作ではない。
-        """
-        try:
-            # 画面幅ごとに同じバナーが2つあり、片方は隠れている。見えている方を使う（2027-01-02 確認）
-            select = page.locator('select[aria-label="国/地域を選択"]:visible').first
-            select.select_option(value="jp", timeout=8000)
-            page.wait_for_timeout(500)
-            banner = page.locator('[role="banner"]:visible', has=select)
-            cont = banner.get_by_text("続ける", exact=True)
-            if cont.count():
-                cont.first.click(timeout=8000)
-            page.wait_for_load_state("domcontentloaded", timeout=PAGE_TIMEOUT_MS)
-            page.wait_for_timeout(2000)
-            print(f"  地域を選んだ後のURL: {page.url[:120]}")
-            return True
-        except Exception as exc:
-            print(f"  地域の切り替えに失敗しました: {str(exc).splitlines()[0][:120]}")
-            if os.environ.get("WATCHER_DEBUG"):
-                try:
-                    html = page.evaluate(
-                        "() => { const el = [...document.querySelectorAll('body *')].find(e => e.children.length < 40 && (e.innerText||'').startsWith('別の地域の商品')); return el ? (el.closest('div[class]')||el).outerHTML.slice(0, 3000) : ''; }"
-                    )
-                    print(f"  [DEBUG] region-banner={html}")
-                except Exception:
-                    pass
-            return False
-
     def fetch(self, url: str, max_items: int = 30) -> list[Listing]:
         page = self._context.new_page()
         try:
             status, body = self._open(page, url)
-            if REGION_TEXT in body and not getattr(self, "_region_tried", False):
-                self._region_tried = True  # 1回の実行で試すのは1度だけ
-                print("  海外からのアクセス扱いになっているため、表示地域を「日本」にします")
-                if self._choose_japan(page):
-                    status, body = self._open(page, url)
             if NO_RESULTS_TEXT in body and not page.query_selector('[data-testid="item-cell"]'):
                 # 読み込みの途中で一瞬「出品された商品がありません」が出ることがあるため、少し待って確かめ直す
                 try:
@@ -403,8 +367,11 @@ class MercariBrowser:
             page.wait_for_timeout(800)  # 画像や価格が入りきるまで少し待つ
             rows = page.evaluate(EXTRACT_JS)
             if rows and not any(listing_from_tile(r) for r in rows) and any("$" in str(r.get("price", "")) for r in rows):
+                # 海外の回線（GitHub のサーバーは米国）から開くと価格が US$ で表示される。
+                # 画面上の「国/地域を選択」で日本を選んでも円には戻らなかった（2027-01-02 確認）。
+                # 為替で円に戻すと推測の数字になるため、計算せずに失敗として知らせる。
                 self._debug(page, "usd", status, body)
-                raise FetchError("価格が円ではなくドルで表示されています（海外からのアクセスとして扱われています）")
+                raise FetchError(USD_MESSAGE)
             if rows and not any(listing_from_tile(r) for r in rows):
                 # マスはあるのに1件も読めない = ページの形が想定と違う。中身を残して調べられるようにする
                 self._debug(page, "unparsed", status, body)

@@ -137,6 +137,19 @@ class FilterTest(unittest.TestCase):
             self.assertTrue(w.required_groups(rule), rule["name"])
 
 
+class CurrencyTest(unittest.TestCase):
+    def test_dollar_tiles_are_not_read_as_yen(self):
+        # GitHub のサーバー（米国）から見た実際のマス（2027-01-02）。22.58 を 2258円 などと読まないこと
+        row = {"href": "/item/m53514614707", "name": "90s POLOSPORT チェック柄 ネルシャツ サイズ170",
+               "price": "US$\n22.58", "alt": "", "img": ""}
+        self.assertIsNone(w.parse_price(row["price"]))
+        self.assertIsNone(w.listing_from_tile(row))
+
+    def test_yen_tile(self):
+        row = {"href": "/item/m53514614707", "name": "x", "price": "¥\n3,500", "alt": "", "img": ""}
+        self.assertEqual(w.listing_from_tile(row).price, 3500)
+
+
 class BlockTest(unittest.TestCase):
     def test_status_codes(self):
         self.assertTrue(w.is_blocked_page("", "", 403))
