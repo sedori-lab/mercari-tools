@@ -45,6 +45,7 @@ SEEN_KEEP_PER_RULE = 600
 PAGE_TIMEOUT_MS = 30_000
 RESULTS_TIMEOUT_MS = 25_000
 
+REGION_TEXT = "国/地域を選択してください"
 ALL_EMPTY_MESSAGE = "すべての検索が0件でした（検索結果を取れていない可能性があります）"
 NO_RESULTS_TEXT = "出品された商品がありません"
 BLOCK_PATTERNS = (
@@ -333,30 +334,70 @@ class MercariBrowser:
         finally:
             self._pw.stop()
 
+    def _open(self, page, url: str) -> tuple[int | None, str]:
+        """検索ページを開き、結果（または0件の表示）が出るまで待つ。"""
+        response = page.goto(url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+        status = response.status if response else None
+        try:
+            page.wait_for_function(READY_JS, timeout=RESULTS_TIMEOUT_MS)
+        except Exception:
+            title = page.title()
+            body = page.inner_text("body") if page.query_selector("body") else ""
+            if is_blocked_page(title, body, status):
+                raise BlockedError(f"アクセス制限を検知しました（HTTP {status}）")
+            self._debug(page, "timeout", status, body)
+            raise FetchError(f"検索結果が {RESULTS_TIMEOUT_MS // 1000} 秒以内に表示されませんでした（HTTP {status}）")
+        title = page.title()
+        body = page.inner_text("body")
+        if is_blocked_page(title, body, status):
+            raise BlockedError(f"アクセス制限を検知しました（HTTP {status}）")
+        return status, body
+
+    def _choose_japan(self, page) -> bool:
+        """海外の回線から開くと出る「国/地域を選択してください」で「日本」を選ぶ。
+
+        GitHub のサーバー（米国）から開くと、価格が US$ で表示され、円の価格が読めない。
+        これはサイトが用意している表示地域の切り替えで、購入などの操作ではない。
+        """
+        try:
+            native = page.locator("select").filter(has=page.locator("option", has_text="日本"))
+            if native.count():
+                native.first.select_option(label="日本")
+            else:
+                page.get_by_text("アメリカ合衆国", exact=True).first.click(timeout=5000)
+                page.get_by_text("日本", exact=True).last.click(timeout=5000)
+            page.get_by_role("button", name="続ける").first.click(timeout=5000)
+            page.wait_for_timeout(2000)
+            return True
+        except Exception as exc:
+            print(f"  地域の切り替えに失敗しました: {str(exc).splitlines()[0][:120]}")
+            if os.environ.get("WATCHER_DEBUG"):
+                try:
+                    html = page.evaluate(
+                        "() => { const el = [...document.querySelectorAll('body *')].find(e => e.children.length < 40 && (e.innerText||'').startsWith('別の地域の商品')); return el ? (el.closest('div[class]')||el).outerHTML.slice(0, 3000) : ''; }"
+                    )
+                    print(f"  [DEBUG] region-banner={html}")
+                except Exception:
+                    pass
+            return False
+
     def fetch(self, url: str, max_items: int = 30) -> list[Listing]:
         page = self._context.new_page()
         try:
-            response = page.goto(url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
-            status = response.status if response else None
-            try:
-                page.wait_for_function(READY_JS, timeout=RESULTS_TIMEOUT_MS)
-            except Exception:
-                title = page.title()
-                body = page.inner_text("body") if page.query_selector("body") else ""
-                if is_blocked_page(title, body, status):
-                    raise BlockedError(f"アクセス制限を検知しました（HTTP {status}）")
-                self._debug(page, "timeout", status, body)
-                raise FetchError(f"検索結果が {RESULTS_TIMEOUT_MS // 1000} 秒以内に表示されませんでした（HTTP {status}）")
-
-            title = page.title()
-            body = page.inner_text("body")
-            if is_blocked_page(title, body, status):
-                raise BlockedError(f"アクセス制限を検知しました（HTTP {status}）")
+            status, body = self._open(page, url)
+            if REGION_TEXT in body and not getattr(self, "_region_tried", False):
+                self._region_tried = True  # 1回の実行で試すのは1度だけ
+                print("  海外からのアクセス扱いになっているため、表示地域を「日本」にします")
+                if self._choose_japan(page):
+                    status, body = self._open(page, url)
             if NO_RESULTS_TEXT in body and not page.query_selector('[data-testid="item-cell"]'):
                 self._debug(page, "no-results", status, body)
                 return []
             page.wait_for_timeout(800)  # 画像や価格が入りきるまで少し待つ
             rows = page.evaluate(EXTRACT_JS)
+            if rows and not any(listing_from_tile(r) for r in rows) and any("$" in str(r.get("price", "")) for r in rows):
+                self._debug(page, "usd", status, body)
+                raise FetchError("価格が円ではなくドルで表示されています（海外からのアクセスとして扱われています）")
             if rows and not any(listing_from_tile(r) for r in rows):
                 # マスはあるのに1件も読めない = ページの形が想定と違う。中身を残して調べられるようにする
                 self._debug(page, "unparsed", status, body)
