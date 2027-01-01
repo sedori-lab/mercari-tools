@@ -305,6 +305,75 @@ class CycleTest(unittest.TestCase):
         self.assertTrue(status["rules"][0]["seeded"])
 
 
+class CardWatchTest(unittest.TestCase):
+    """値下げ待ちの候補の見張り（商品ページを見るだけ）。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = Path(self.tmp.name)
+        self.paths = dict(seen_path=d / "seen.json", status_path=d / "status.json",
+                          widget_path=d / "widget.json", cards_path=d / "cards.json")
+        # 実際の候補と同じ数字: 仕入2,500 売値6,800 送料750 → 上限 2,030円
+        self.paths["cards_path"].write_text(json.dumps({"min_profit": 3000, "items": [
+            {"title": "STUSSY 白コーチ", "price": 2500, "resale": 6800, "shipping": 750, "state": "wait",
+             "url": "https://jp.mercari.com/item/m17632161253"},
+            {"title": "売り切れ済み", "price": 1000, "resale": 9000, "shipping": 750, "state": "sold",
+             "url": "https://jp.mercari.com/item/m1"},
+        ]}, ensure_ascii=False), encoding="utf-8")
+        self.sent = []
+        self._orig = (w.send_notifications, w.SLEEP)
+        w.send_notifications = lambda e: self.sent.append(e) or []
+        w.SLEEP = lambda s: None
+
+    def tearDown(self):
+        w.send_notifications, w.SLEEP = self._orig
+        self.tmp.cleanup()
+
+    def run_once(self, page):
+        calls = []
+
+        def item_fetcher(url):
+            calls.append(url)
+            return dict(page)
+        status = w.run_cycle({"items": []}, fetcher=lambda u: [], item_fetcher=item_fetcher, **self.paths)
+        return status, calls
+
+    def widget(self):
+        return json.loads(self.paths["widget_path"].read_text(encoding="utf-8"))
+
+    def test_sold_cards_are_not_visited(self):
+        _, calls = self.run_once({"price": 2500, "state": "on_sale"})
+        self.assertEqual(calls, ["https://jp.mercari.com/item/m17632161253"])
+
+    def test_no_notice_while_above_limit(self):
+        status, _ = self.run_once({"price": 2300, "state": "on_sale"})
+        self.assertEqual(self.sent, [])
+        top = self.widget()["candidates"]["top"][0]
+        self.assertEqual((top["price"], top["profit"]), (2300, 2730))  # 最新の価格で計算
+        self.assertEqual(status["cards"]["m17632161253"]["price"], 2300)
+
+    def test_price_drop_notifies_once(self):
+        self.run_once({"price": 2500, "state": "on_sale"})
+        self.run_once({"price": 2030, "state": "on_sale"})   # ちょうど上限 → 利益 3,000円
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual((self.sent[0]["profit"], self.sent[0]["rule"]), (3000, "値下げ待ちの候補"))
+        self.run_once({"price": 2030, "state": "on_sale"})   # 同じ価格ではもう知らせない
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.widget()["candidates"]["qualified"], 1)
+
+    def test_sold_out_card_leaves_widget(self):
+        self.run_once({"price": 2500, "state": "sold"})
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.widget()["candidates"]["top"], [])
+
+    def test_item_page_parsing(self):
+        self.assertEqual(w.item_state_from_page({"price": "¥2,500", "button": "購入手続きへ"}), {"price": 2500, "state": "on_sale"})
+        self.assertEqual(w.item_state_from_page({"price": "¥2,500", "button": "売り切れました"})["state"], "sold")
+        self.assertEqual(w.item_state_from_page({"price": "現在 ¥3,200", "button": "入札する"})["state"], "auction")
+        with self.assertRaises(w.FetchError):
+            w.item_state_from_page({"price": "US$ 16.13", "button": "購入手続きへ"})
+
+
 class MainTest(unittest.TestCase):
     def test_mock_dry_run_exit_code(self):
         root = Path(w.__file__).parent

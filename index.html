@@ -355,7 +355,10 @@ function cardView(c) {
   const img = c.image
     ? el("img", { src: c.image, alt: "", loading: "lazy", width: 88, height: 88, referrerpolicy: "no-referrer", onerror: (e) => e.target.replaceWith(el("div", { class: "noimg" })) })
     : el("div", { class: "noimg" });
-  const sub = [c.size && `サイズ ${c.size}`, c.listed, c.source === "mine" && "自分で追加"].filter(Boolean).join("・");
+  const moved = c.listedPrice && c.price !== c.listedPrice
+    ? `調べた時 ${yen(c.listedPrice)} → 今 ${yen(c.price)}`
+    : "";
+  const sub = [c.size && `サイズ ${c.size}`, c.listed, c.source === "mine" && "自分で追加", moved].filter(Boolean).join("・");
   let verdict;
   if (c.state === "sold") verdict = el("p", { class: "verdict" }, "売り切れました");
   else if (c.state === "ok") verdict = el("p", { class: "verdict good" }, `基準クリア（利益${yen(c.minProfit)}以上）`);
@@ -604,7 +607,11 @@ function renderWatch(status, watchlist, error) {
 async function load() {
   const [cards, status, watchlist] = await Promise.allSettled([S.getJSON("./cards.json"), S.getJSON("./status.json"), S.getJSON("./watchlist.json")]);
   if (cards.status === "fulfilled") {
-    remote = { items: S.normalizeCards(cards.value), checkedAt: cards.value.checked_at || "", minProfit: toInt(cards.value.min_profit, S.MIN_PROFIT), loaded: true, error: "" };
+    const checks = status.status === "fulfilled" && status.value && typeof status.value.cards === "object" ? status.value.cards : {};
+    const items = S.normalizeCards(cards.value, "data", checks);
+    // 候補の販売状態は、新着チェックが商品ページを見た時刻が新しければそちらを表示する
+    const latest = items.map((c) => c.checkedAt).concat(cards.value.checked_at || "").filter(Boolean).sort().pop() || "";
+    remote = { items, checkedAt: latest, minProfit: toInt(cards.value.min_profit, S.MIN_PROFIT), loaded: true, error: "" };
   } else {
     remote = { ...remote, loaded: true, error: String(cards.reason) };
   }

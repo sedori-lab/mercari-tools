@@ -94,13 +94,19 @@
   }
 
   /** cards.json（新旧どちらの形式でも）を、計算済みの一覧にする。 */
-  function normalizeCards(data, source = "data") {
+  // checks: 新着チェックが商品ページで確かめた最新の状態（status.json の cards）。{ m123: { price, state, checked_at } }
+  function normalizeCards(data, source = "data", checks = {}) {
     const list = Array.isArray(data) ? data : (data && Array.isArray(data.items) ? data.items : []);
     const minProfit = toInt(data && data.min_profit, MIN_PROFIT);
     return list
       .filter((c) => c && typeof c === "object" && itemUrl(c.url))
       .map((c) => {
-        const price = toInt(c.price !== undefined ? c.price : c.buy);
+        const listedPrice = toInt(c.price !== undefined ? c.price : c.buy);
+        const m = String(c.url).match(/\/item\/(m\d+)/);
+        const check = (m && checks && typeof checks === "object" && checks[m[1]]) || {};
+        const live = check.state === "on_sale" && check.price !== null && check.price !== undefined;
+        const price = live ? toInt(check.price) : listedPrice;
+        const gone = c.state === "sold" || ["sold", "gone", "auction"].includes(check.state);
         const resale = toInt(c.resale);
         const shipping = toInt(c.shipping, SHIPPING);
         const p = profit(resale, price, shipping);
@@ -114,7 +120,9 @@
           profit: p,
           maxBuy: maxBuy(resale, shipping, minProfit),
           short: Math.max(0, minProfit - p),
-          state: c.state === "sold" ? "sold" : (p >= minProfit ? "ok" : "wait"),
+          state: gone ? "sold" : (p >= minProfit ? "ok" : "wait"),
+          listedPrice,
+          checkedAt: String(check.checked_at || ""),
           listed: String(c.listed || ""),
           reason: String(c.reason || c.note || ""),
           refs: (Array.isArray(c.sold_refs) ? c.sold_refs : [])

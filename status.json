@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updated_at": "2027-01-02T01:25:45+09:00",
+  "updated_at": "2027-01-02T01:31:14+09:00",
   "ok": true,
   "message": "正常",
   "notify_problems": [],
@@ -8,47 +8,64 @@
     {
       "name": "POLO SPORT ダウン",
       "url": "https://jp.mercari.com/search?keyword=POLO%20SPORT%20%E3%83%80%E3%82%A6%E3%83%B3&exclude_keyword=%E3%82%AD%E3%83%83%E3%82%BA%20%E3%83%AC%E3%83%87%E3%82%A3%E3%83%BC%E3%82%B9&status=on_sale&price_max=4999&category_id=2&shipping_payer_id=2&item_condition_id=1,2,3&sort=created_time&order=desc",
-      "checked_at": "2027-01-02T01:24:44+09:00",
+      "checked_at": "2027-01-02T01:29:12+09:00",
       "found": 15,
-      "new": 15,
+      "new": 0,
       "matched": 0,
-      "seeded": true,
+      "seeded": false,
       "error": "",
       "skipped": {}
     },
     {
       "name": "ポロスポーツ ダウン",
       "url": "https://jp.mercari.com/search?keyword=%E3%83%9D%E3%83%AD%E3%82%B9%E3%83%9D%E3%83%BC%E3%83%84%20%E3%83%80%E3%82%A6%E3%83%B3&exclude_keyword=%E3%82%AD%E3%83%83%E3%82%BA%20%E3%83%AC%E3%83%87%E3%82%A3%E3%83%BC%E3%82%B9&status=on_sale&price_max=4999&category_id=2&shipping_payer_id=2&item_condition_id=1,2,3&sort=created_time&order=desc",
-      "checked_at": "2027-01-02T01:24:52+09:00",
+      "checked_at": "2027-01-02T01:29:25+09:00",
       "found": 15,
-      "new": 15,
+      "new": 0,
       "matched": 0,
-      "seeded": true,
+      "seeded": false,
       "error": "",
       "skipped": {}
     },
     {
       "name": "STUSSY コーチジャケット",
       "url": "https://jp.mercari.com/search?keyword=STUSSY%20%E3%82%B3%E3%83%BC%E3%83%81%E3%82%B8%E3%83%A3%E3%82%B1%E3%83%83%E3%83%88&exclude_keyword=%E3%82%AD%E3%83%83%E3%82%BA%20%E3%83%AC%E3%83%87%E3%82%A3%E3%83%BC%E3%82%B9&status=on_sale&price_max=4999&category_id=2&shipping_payer_id=2&item_condition_id=1,2,3&sort=created_time&order=desc",
-      "checked_at": "2027-01-02T01:25:11+09:00",
+      "checked_at": "2027-01-02T01:29:44+09:00",
       "found": 15,
-      "new": 15,
+      "new": 0,
       "matched": 0,
-      "seeded": true,
+      "seeded": false,
       "error": "",
       "skipped": {}
     },
     {
       "name": "Champion リバースウィーブ USA製",
       "url": "https://jp.mercari.com/search?keyword=%E3%83%AA%E3%83%90%E3%83%BC%E3%82%B9%E3%82%A6%E3%82%A3%E3%83%BC%E3%83%96%20USA&exclude_keyword=%E3%82%AD%E3%83%83%E3%82%BA%20%E3%83%AC%E3%83%87%E3%82%A3%E3%83%BC%E3%82%B9&status=on_sale&price_max=4999&category_id=2&shipping_payer_id=2&item_condition_id=1,2,3&sort=created_time&order=desc",
-      "checked_at": "2027-01-02T01:25:28+09:00",
+      "checked_at": "2027-01-02T01:30:03+09:00",
       "found": 15,
-      "new": 15,
+      "new": 0,
       "matched": 0,
-      "seeded": true,
+      "seeded": false,
       "error": "",
       "skipped": {}
     }
   ],
-  "recent": []
+  "recent": [],
+  "cards": {
+    "m17632161253": {
+      "checked_at": "2027-01-02T01:30:33+09:00",
+      "price": 2500,
+      "state": "on_sale"
+    },
+    "m26502595800": {
+      "checked_at": "2027-01-02T01:30:51+09:00",
+      "price": 4999,
+      "state": "on_sale"
+    },
+    "m45193141616": {
+      "checked_at": "2027-01-02T01:31:07+09:00",
+      "price": 3500,
+      "state": "on_sale"
+    }
+  }
 }

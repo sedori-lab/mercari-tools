@@ -278,6 +278,48 @@ READY_JS = """
 """ % NO_RESULTS_TEXT
 
 
+ITEM_GONE_TEXT = "該当する商品は削除されています"
+
+ITEM_READY_JS = """
+() => !!document.querySelector('[data-testid="item-detail-container"] [data-testid="price"]')
+      || (document.body && document.body.innerText.includes('%s'))
+""" % ITEM_GONE_TEXT
+
+ITEM_EXTRACT_JS = """
+() => {
+  const box = document.querySelector('[data-testid="item-detail-container"]');
+  const t = (el) => el ? el.textContent.replace(/\\s+/g, ' ').trim() : '';
+  const q = (id) => box ? box.querySelector(`[data-testid="${id}"]`) : null;
+  return {
+    price: t(q('price')),
+    button: t(q('checkout-button') || document.querySelector('[data-testid="checkout-button"]')),
+  };
+}
+"""
+
+
+def item_state_from_page(info: dict[str, Any]) -> dict[str, Any]:
+    """商品ページから読んだ文字を {price, state} にする。state: on_sale / sold / auction / unknown"""
+    price_text = str(info.get("price") or "")
+    button = str(info.get("button") or "")
+    if "$" in price_text:
+        raise FetchError(USD_MESSAGE)
+    if "入札" in button or "現在" in price_text:
+        state = "auction"
+    elif "売り切れ" in button:
+        state = "sold"
+    elif "購入手続き" in button:
+        state = "on_sale"
+    else:
+        state = "unknown"
+    return {"price": parse_price(price_text), "state": state}
+
+
+def item_id_from_url(url: str) -> str:
+    m = re.search(r"jp\.mercari\.com/item/(m\d+)", str(url or ""))
+    return m.group(1) if m else ""
+
+
 class MercariBrowser:
     """1回のチェックで1つのブラウザを使い回す。"""
 
@@ -327,6 +369,30 @@ class MercariBrowser:
             page.screenshot(path=str(out / f"{self._debug_count:02d}-{label}.png"), full_page=False)
         except Exception as exc:  # 画面の保存に失敗しても本体は止めない
             print(f"  [DEBUG] screenshot failed: {exc}")
+
+    def fetch_item(self, url: str) -> dict[str, Any]:
+        """商品ページを開いて、今の価格と販売状態だけを読む（ボタンには触らない）。"""
+        page = self._context.new_page()
+        try:
+            response = page.goto(url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+            status = response.status if response else None
+            try:
+                page.wait_for_function(ITEM_READY_JS, timeout=RESULTS_TIMEOUT_MS)
+            except Exception:
+                body = page.inner_text("body") if page.query_selector("body") else ""
+                if is_blocked_page(page.title(), body, status):
+                    raise BlockedError(f"アクセス制限を検知しました（HTTP {status}）")
+                if status == 404 or ITEM_GONE_TEXT in body:
+                    return {"price": None, "state": "gone"}
+                raise FetchError(f"商品ページが {RESULTS_TIMEOUT_MS // 1000} 秒以内に表示されませんでした（HTTP {status}）")
+            body = page.inner_text("body")
+            if is_blocked_page(page.title(), body, status):
+                raise BlockedError(f"アクセス制限を検知しました（HTTP {status}）")
+            page.wait_for_timeout(500)
+            info = page.evaluate(ITEM_EXTRACT_JS)
+        finally:
+            page.close()
+        return item_state_from_page(info)
 
     def close(self) -> None:
         try:
@@ -534,8 +600,13 @@ def run_cycle(
     dry_run: bool = False,
     mock_data: dict[str, list[Listing]] | None = None,
     fetcher: Any = None,
+    item_fetcher: Any = None,
 ) -> dict[str, Any]:
-    """全部の検索を1回ずつ確認し、status（dict）を返す。"""
+    """全部の検索を1回ずつ確認し、status（dict）を返す。
+
+    item_fetcher があれば（実際の実行ではブラウザ）、cards.json の「値下げ待ち」候補の
+    今の価格と販売状態も確かめ、仕入れの上限まで下がったら知らせる。
+    """
     seen = load_seen(seen_path)
     previous = read_json(status_path, {})
     recent: list[dict[str, Any]] = list(previous.get("recent", [])) if isinstance(previous, dict) else []
@@ -545,10 +616,18 @@ def run_cycle(
     problems: list[str] = []
     blocked = ""
 
+    cards = load_cards(cards_path)
+    card_targets = [c for c in cards.get("items", []) if isinstance(c, dict)
+                    and c.get("state") != "sold" and item_id_from_url(c.get("url", ""))]
+    previous_cards = previous.get("cards", {}) if isinstance(previous, dict) else {}
+    card_checks: dict[str, Any] = {}
+
     browser = None
-    if mock_data is None and fetcher is None and rules:
+    if mock_data is None and fetcher is None and (rules or card_targets):
         browser = MercariBrowser()
         fetcher = browser.fetch
+        item_fetcher = browser.fetch_item
+    requests_made = 0
 
     try:
         for index, rule in enumerate(rules):
@@ -559,8 +638,9 @@ def run_cycle(
             if blocked:
                 result.error = "アクセス制限のため未確認"
                 continue
-            if fetcher is not None and mock_data is None and index > 0:
+            if fetcher is not None and mock_data is None and requests_made > 0:
                 SLEEP(delay)  # 失敗した直後も含めて、必ず間隔をあける
+            requests_made += 1
             print(f"[{now_jst():%H:%M:%S}] 確認中: {name}")
             try:
                 found = mock_data.get(name, []) if mock_data is not None else fetcher(url)
@@ -603,6 +683,51 @@ def run_cycle(
             if first_time:
                 print(f"  初回のため {result.new} 件を記録しました（通知はしません）")
 
+        # 値下げ待ちの候補を見に行く（検索が止められた回は行かない）
+        if item_fetcher is not None and not blocked:
+            min_profit_all = to_int(cards.get("min_profit"), DEFAULT_MIN_PROFIT)
+            for card in card_targets:
+                item_id = item_id_from_url(card.get("url", ""))
+                if requests_made > 0:
+                    SLEEP(delay)
+                requests_made += 1
+                print(f"[{now_jst():%H:%M:%S}] 候補を確認中: {card.get('title', item_id)}")
+                check: dict[str, Any] = {"checked_at": now_jst().isoformat()}
+                try:
+                    check.update(item_fetcher(f"https://jp.mercari.com/item/{item_id}"))
+                except BlockedError as exc:
+                    blocked = str(exc)
+                    print(f"  [STOP] {blocked}", file=sys.stderr)
+                    break
+                except Exception as exc:
+                    check["error"] = str(exc).splitlines()[0][:200]
+                    print(f"  [ERROR] {check['error']}", file=sys.stderr)
+                    card_checks[item_id] = check
+                    continue
+                card_checks[item_id] = check
+                price = check.get("price")
+                print(f"  {check.get('state')} {price if price is not None else '?'}円")
+                if check.get("state") != "on_sale" or price is None:
+                    continue
+                resale = to_int(card.get("resale"))
+                shipping = to_int(card.get("shipping"), DEFAULT_SHIPPING)
+                min_profit = max(min_profit_all, DEFAULT_MIN_PROFIT)
+                max_buy = calc_max_buy(resale, shipping, min_profit)
+                before = previous_cards.get(item_id, {}) if isinstance(previous_cards, dict) else {}
+                was_ok = before.get("state") == "on_sale" and before.get("price") is not None and to_int(before.get("price")) <= max_buy
+                if resale > 0 and price <= max_buy and not was_ok:
+                    entry = {
+                        "id": item_id, "title": str(card.get("title", item_id)), "price": price,
+                        "url": f"https://jp.mercari.com/item/{item_id}", "image": str(card.get("image", "")),
+                        "rule": "値下げ待ちの候補", "found_at": check["checked_at"], "shipping": shipping,
+                        "min_profit": min_profit, "resale": resale,
+                        "profit": calc_profit(resale, price, shipping), "max_buy": max_buy,
+                    }
+                    recent.insert(0, entry)
+                    print(f"  [値下げ] {price:,}円 → 利益 {entry['profit']:,}円 {entry['url']}")
+                    if not dry_run:
+                        problems.extend(send_notifications(entry))
+
     finally:
         if browser:
             browser.close()
@@ -631,11 +756,12 @@ def run_cycle(
         "notify_problems": sorted(set(problems))[:5],
         "rules": [asdict(r) for r in results],
         "recent": recent[:RECENT_KEEP],
+        "cards": {**(previous_cards if isinstance(previous_cards, dict) else {}), **card_checks},
     }
     if not dry_run:
         save_seen(seen_path, seen)
         write_json(status_path, status)
-        write_json(widget_path, build_widget(status, load_cards(cards_path)))
+        write_json(widget_path, build_widget(status, cards))
     else:
         print("[DRY-RUN] ファイルは書き換えていません")
     return status
@@ -645,10 +771,16 @@ def build_widget(status: dict[str, Any], cards: dict[str, Any]) -> dict[str, Any
     """スマホのウィジェットがそのまま表示できる小さな要約。"""
     min_profit = to_int(cards.get("min_profit"), DEFAULT_MIN_PROFIT)
     picks = []
+    checks = status.get("cards", {}) if isinstance(status.get("cards"), dict) else {}
     for card in cards.get("items", []):
         if not isinstance(card, dict) or card.get("state") == "sold":
             continue
         price = to_int(card.get("price", card.get("buy")))
+        check = checks.get(item_id_from_url(card.get("url", "")), {})
+        if check.get("state") in ("sold", "gone", "auction"):
+            continue  # 売り切れ・削除された候補はウィジェットに出さない
+        if check.get("state") == "on_sale" and check.get("price") is not None:
+            price = to_int(check.get("price"))  # 最新の価格で計算する
         resale = to_int(card.get("resale"))
         shipping = to_int(card.get("shipping"), DEFAULT_SHIPPING)
         picks.append({
