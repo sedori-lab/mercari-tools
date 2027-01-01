@@ -181,8 +181,9 @@ def summarize_market(items: list[Listing], rule: dict[str, Any]) -> dict[str, An
     return {
         "count": n,
         "median": mid,
-        "low": prices[(n - 1) // 4],        # 下から4分の1
-        "high": prices[(3 * (n - 1)) // 4],  # 上から4分の1
+        # 上下を同じ数だけ削って対称にする（件数が少なくても 安い方 ≦ 中央値 ≦ 高い方 になる）
+        "low": prices[(n - 1) // 4],
+        "high": prices[n - 1 - (n - 1) // 4],
     }
 
 
@@ -724,16 +725,17 @@ def run_cycle(
             for rule in rules:
                 name = str(rule.get("name", ""))
                 before = previous_market.get(name, {}) if isinstance(previous_market.get(name), dict) else {}
+                url = sold_search_url(str(rule.get("url", "")))
                 try:
                     age = now_jst() - datetime.fromisoformat(str(before.get("checked_at")))
-                    if age < timedelta(hours=MARKET_INTERVAL_HOURS):
+                    # 検索URLを変えたときは、前の相場は別の条件の数字なので調べ直す
+                    if age < timedelta(hours=MARKET_INTERVAL_HOURS) and before.get("url") == url:
                         continue
                 except (TypeError, ValueError):
                     pass
                 if requests_made > 0:
                     SLEEP(delay)
                 requests_made += 1
-                url = sold_search_url(str(rule.get("url", "")))
                 print(f"[{now_jst():%H:%M:%S}] 相場を確認中: {name}")
                 entry: dict[str, Any] = {"checked_at": now_jst().isoformat(), "url": url}
                 try:
@@ -743,8 +745,12 @@ def run_cycle(
                     print(f"  [STOP] {blocked}", file=sys.stderr)
                     break
                 except Exception as exc:
-                    entry["error"] = str(exc).splitlines()[0][:200]
-                    print(f"  [ERROR] {entry['error']}", file=sys.stderr)
+                    message = str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__
+                    print(f"  [ERROR] {message}", file=sys.stderr)
+                    # 失敗した回は前の相場を残し、確認日時も進めない（次の回にもう一度調べる）
+                    if before.get("url") == url and before.get("count"):
+                        market[name] = {**before, "error": message}
+                    continue
                 else:
                     if entry.get("count"):
                         print(f"  売り切れ {entry['count']}件 中央値 {entry['median']:,}円（{entry['low']:,}〜{entry['high']:,}円）")

@@ -396,6 +396,11 @@ class MarketTest(unittest.TestCase):
         items.append(w.Listing("m8", "STUSSY コーチジャケット", 100, "u", is_auction=True))
         self.assertEqual(w.summarize_market(items, self.RULE), {"count": 5, "median": 7200, "low": 6800, "high": 9000})
         self.assertEqual(w.summarize_market([], self.RULE), {"count": 0})
+        # 件数が少なくても、中央値が幅の外に出ない
+        for n in range(1, 30):
+            got = w.summarize_market([w.Listing(f"m{i}", "STUSSY コーチ", 1000 + i * 137, "u") for i in range(n)], self.RULE)
+            self.assertLessEqual(got["low"], got["median"], n)
+            self.assertLessEqual(got["median"], got["high"], n)
 
     def test_market_checked_once_a_day(self):
         with tempfile.TemporaryDirectory() as d:
@@ -414,6 +419,58 @@ class MarketTest(unittest.TestCase):
                 st = w.run_cycle({"items": [self.RULE]}, fetcher=fetcher, check_market=True, **paths)
                 self.assertEqual(len(calls), 3)          # 2回目は相場を見に行かない
                 self.assertEqual(st["market"][self.RULE["name"]]["median"], 7000)  # 前回の結果を残す
+            finally:
+                w.SLEEP = original
+
+    def test_failed_market_check_keeps_old_numbers_and_retries(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            paths = dict(seen_path=d / "s.json", status_path=d / "st.json", widget_path=d / "w.json", cards_path=d / "c.json")
+            sold_calls = []
+            fail = {"on": False}
+
+            def fetcher(url):
+                if "sold_out" in url:
+                    sold_calls.append(url)
+                    if fail["on"]:
+                        raise w.FetchError("タイムアウト")
+                return [w.Listing("m1", "STUSSY コーチ", 6000, "u"), w.Listing("m2", "STUSSY コーチ", 8000, "u")]
+            original, w.SLEEP = w.SLEEP, lambda s: None
+            try:
+                w.run_cycle({"items": [self.RULE]}, fetcher=fetcher, check_market=True, **paths)
+                st = json.loads(paths["status_path"].read_text(encoding="utf-8"))
+                old = "2020-01-01T00:00:00+09:00"
+                st["market"][self.RULE["name"]]["checked_at"] = old   # 1日以上前にする
+                paths["status_path"].write_text(json.dumps(st), encoding="utf-8")
+                fail["on"] = True
+                st = w.run_cycle({"items": [self.RULE]}, fetcher=fetcher, check_market=True, **paths)
+                kept = st["market"][self.RULE["name"]]
+                self.assertEqual(kept["median"], 7000)      # 前の相場は消さない
+                self.assertEqual(kept["checked_at"], old)   # 確認日時は進めない
+                self.assertIn("error", kept)
+                fail["on"] = False
+                st = w.run_cycle({"items": [self.RULE]}, fetcher=fetcher, check_market=True, **paths)
+                self.assertEqual(len(sold_calls), 3)        # 次の回にもう一度調べる
+                self.assertNotIn("error", st["market"][self.RULE["name"]])
+            finally:
+                w.SLEEP = original
+
+    def test_changed_search_url_is_checked_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            paths = dict(seen_path=d / "s.json", status_path=d / "st.json", widget_path=d / "w.json", cards_path=d / "c.json")
+            sold_calls = []
+
+            def fetcher(url):
+                if "sold_out" in url:
+                    sold_calls.append(url)
+                return [w.Listing("m1", "STUSSY コーチ", 6000, "u")]
+            original, w.SLEEP = w.SLEEP, lambda s: None
+            try:
+                w.run_cycle({"items": [self.RULE]}, fetcher=fetcher, check_market=True, **paths)
+                changed = {**self.RULE, "url": self.RULE["url"] + "&item_condition_id=1"}
+                w.run_cycle({"items": [changed]}, fetcher=fetcher, check_market=True, **paths)
+                self.assertEqual(len(sold_calls), 2)
             finally:
                 w.SLEEP = original
 
