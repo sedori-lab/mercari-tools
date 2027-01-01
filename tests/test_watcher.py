@@ -104,6 +104,34 @@ class FilterTest(unittest.TestCase):
         item = w.Listing("m1", "POLO SPORT ダウン キッズ 140", 2900, "u")
         self.assertEqual(w.should_keep(item, {}), (False, "除外ワード"))
 
+    # 2027-01-02 2:31 の実際の実行で「Polo Sport Ralph Lauren ダウンジャケット 140 青」（3,300円）を通知した。
+    # 140 は子どものサイズだが「キッズ」と書かれていなかった。
+    def test_kids_sizes_without_the_word_kids(self):
+        rule = {"require": [["POLO SPORT"], ["ダウン"]]}
+        for title in ["Polo Sport Ralph Lauren ダウンジャケット 140 青", "POLO SPORT ダウン 150cm", "POLO SPORT ダウン サイズ130", "POLO SPORT ダウン 100"]:
+            self.assertEqual(w.title_ok(w.Listing("m1", title, 3300, "u"), rule), (False, "子どものサイズ"), title)
+        # 年代・素材・羽毛の割合の数字は外さない
+        for title in ["POLO SPORT ダウン 90s L", "90's POLO SPORT ダウン", "POLO SPORT 1990 ダウン M", "POLO SPORT ダウン90 フェザー10 XL",
+                      "POLO SPORT ダウン 綿100%", "POLO SPORT ダウンジャケット L 80年代", "ＰＯＬＯ ＳＰＯＲＴ ダウン Ｌ"]:
+            self.assertEqual(w.title_ok(w.Listing("m1", title, 3300, "u"), rule), (True, "OK"), title)
+        self.assertTrue(w.title_ok(w.Listing("m1", "POLO SPORT ダウン 140", 3300, "u"), {**rule, "exclude_kids_sizes": False})[0])
+
+    def test_old_false_notice_is_dropped_after_filter_fix(self):
+        rule = {"name": "POLO SPORT ダウン", "url": "https://jp.mercari.com/search?keyword=POLO%20SPORT", "require": [["POLO SPORT"]]}
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            paths = dict(seen_path=d / "s.json", status_path=d / "st.json", widget_path=d / "w.json", cards_path=d / "c.json")
+            old = [{"id": "m97453299960", "title": "Polo Sport Ralph Lauren ダウンジャケット 140 青", "rule": rule["name"], "price": 3300},
+                   {"id": "m2", "title": "POLO SPORT ダウン L", "rule": rule["name"], "price": 3000},
+                   {"id": "m3", "title": "何か 140", "rule": "値下げ待ちの候補", "price": 2000}]
+            paths["status_path"].write_text(json.dumps({"recent": old}, ensure_ascii=False), encoding="utf-8")
+            original, w.SLEEP = w.SLEEP, lambda s: None
+            try:
+                st = w.run_cycle({"items": [rule]}, fetcher=lambda url: [w.Listing("m2", "POLO SPORT ダウン L", 3000, "u")], **paths)
+            finally:
+                w.SLEEP = original
+            self.assertEqual([e["id"] for e in st["recent"]], ["m2", "m3"])
+
     def test_price_limit(self):
         item = w.Listing("m1", "POLO SPORT ダウン", 6800, "u")
         self.assertEqual(w.should_keep(item, {"max_price": 4999}), (False, "価格上限超え"))

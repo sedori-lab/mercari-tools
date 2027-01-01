@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "せどり帳 判定パネル",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "メルカリの商品ページに、利益・仕入れの上限・注意点を表示します。見るだけで、購入・いいね・コメントなどの操作や外部への送信はしません。",
   "permissions": ["storage"],
   "content_scripts": [

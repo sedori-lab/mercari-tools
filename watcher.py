@@ -270,6 +270,11 @@ def should_keep(item: Listing, rule: dict[str, Any]) -> tuple[bool, str]:
     return title_ok(item, rule)
 
 
+# 子ども服のサイズ表記（80〜150）。「キッズ」と書かれていない出品もあるため数字でも外す。
+# 「90s」「90年代」「1990」「100%」「ダウン90」は年代・素材の表記なので対象外にする。
+KIDS_SIZE = re.compile(r"(?<![0-9.,¥￥])(?<!ダウン)(?<!down)(?:[89]0|1[0-5]0)(?:cm|センチ)?(?![0-9%s'’年.,])")
+
+
 def title_ok(item: Listing, rule: dict[str, Any]) -> tuple[bool, str]:
     """除外ワードと必須ワードだけで判断する（価格は見ない）。"""
     title = fold(item.title)
@@ -279,6 +284,9 @@ def title_ok(item: Listing, rule: dict[str, Any]) -> tuple[bool, str]:
     for word in excludes:
         if word and fold(word) in title:
             return False, "除外ワード"
+    # 空白を残して調べる（「ダウン 150」はサイズ、「ダウン90」は羽毛の割合）
+    if rule.get("exclude_kids_sizes", True) and KIDS_SIZE.search(unicodedata.normalize("NFKC", item.title or "").lower()):
+        return False, "子どものサイズ"
     for group in required_groups(rule):
         if not any(w in title for w in group):
             return False, "商品名が条件と違う"
@@ -647,6 +655,13 @@ def run_cycle(
     recent: list[dict[str, Any]] = list(previous.get("recent", [])) if isinstance(previous, dict) else []
     delay = max(5, to_int(config.get("delay_between_queries_seconds"), 12))
     rules = [r for r in config.get("items", []) if isinstance(r, dict) and r.get("enabled", True)]
+    # 前に通知した出品も、今の除外条件で見直す（条件を直したあとに、古い誤通知がウィジェットに残らないように）
+    rule_by_name = {str(r.get("name", "")): r for r in rules}
+    recent = [
+        e for e in recent
+        if not isinstance(e, dict) or e.get("rule") not in rule_by_name
+        or title_ok(Listing(str(e.get("id", "")), str(e.get("title", "")), 0, ""), rule_by_name[e["rule"]])[0]
+    ]
     results: list[RuleResult] = []
     problems: list[str] = []
     blocked = ""

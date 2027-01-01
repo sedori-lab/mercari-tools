@@ -95,6 +95,7 @@
   const BAD_WORDS = ["ジャンク", "破れ", "破損", "加水分解", "ベタつき", "剥がれ", "欠品", "穴あき"];
   const CARE_WORDS = ["シミ", "汚れ", "補修", "リペア", "毛玉", "色褪せ", "日焼け", "ほつれ", "黄ばみ", "ダメージ"];
   const OFF_TARGET = ["キッズ", "レディース", "子供", "ジュニア"];
+  const KIDS_SIZE = /(?<![0-9.,¥￥])(?<!ダウン)(?<!down)(?:[89]0|1[0-5]0)(?:cm|センチ)?(?![0-9%s'’年.,])/;
 
   function warningsFor(item) {
     const out = [];
@@ -108,6 +109,9 @@
     const title = item.name;
     const hitOff = OFF_TARGET.filter((w) => title.includes(w));
     if (hitOff.length) out.push(["care", `商品名に「${hitOff.join("・")}」`]);
+    // 「キッズ」と書かずに子どものサイズ（80〜150）だけ書く出品がある（watcher.py の KIDS_SIZE と同じ条件）
+    const kids = title.normalize("NFKC").toLowerCase().match(KIDS_SIZE);
+    if (kids && !hitOff.length) out.push(["care", `商品名に「${kids[0]}」。子どものサイズかもしれません`]);
     const bad = BAD_WORDS.filter((w) => mentions(item.description, w));
     if (bad.length) out.push(["bad", `説明に「${bad.join("・")}」`]);
     const care = CARE_WORDS.filter((w) => mentions(item.description, w));
