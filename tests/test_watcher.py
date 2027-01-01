@@ -255,6 +255,19 @@ class CycleTest(unittest.TestCase):
         self.assertFalse(status["ok"])
         self.assertEqual(status["message"], "1件の検索で取得に失敗しました")
 
+    def test_empty_seen_record_counts_as_first_run(self):
+        # クラウドで0件だった回の後、seen_items.json に {} が残っていた（2027-01-02）。
+        # 次の回で今ある出品をすべて通知してしまわないこと
+        self.paths["seen_path"].write_text(json.dumps({"version": 2, "rules": {self.RULE["name"]: {}}}), encoding="utf-8")
+        status = self.run_with([w.Listing("m2", "90s POLO SPORT ダウン M", 4500, "u2")])
+        self.assertTrue(status["rules"][0]["seeded"])
+        self.assertEqual(status["rules"][0]["matched"], 0)
+
+    def test_zero_results_are_not_saved_as_seen(self):
+        self.run_with([])
+        seen = json.loads(self.paths["seen_path"].read_text(encoding="utf-8"))
+        self.assertNotIn(self.RULE["name"], seen["rules"])
+
     def test_all_empty_is_not_reported_as_normal(self):
         # GitHub のサーバーからは4つの検索がすべて0件になり、それでも「正常」と出ていた
         rules = [dict(self.RULE, name="1"), dict(self.RULE, name="2")]

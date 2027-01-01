@@ -573,9 +573,10 @@ def run_cycle(
                 continue
 
             result.found = len(found)
-            rule_seen = seen.get(name)
-            first_time = rule_seen is None
-            rule_seen = rule_seen or {}
+            rule_seen = seen.get(name) or {}
+            # 1件も覚えていない検索は初回として扱う。0件しか取れなかった回（取得の不調など）の後に
+            # 今ある出品をすべて「新着」として一度に通知してしまうのを防ぐ。
+            first_time = not rule_seen
             stamp = now_jst().isoformat()
             for item in found:
                 if item.item_id in rule_seen:
@@ -595,7 +596,8 @@ def run_cycle(
                 if not dry_run:
                     problems.extend(send_notifications(entry))
             result.seeded = first_time
-            seen[name] = rule_seen
+            if rule_seen:
+                seen[name] = rule_seen
             if first_time:
                 print(f"  初回のため {result.new} 件を記録しました（通知はしません）")
 
