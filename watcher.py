@@ -357,6 +357,12 @@ class MercariBrowser:
                 return []
             page.wait_for_timeout(800)  # 画像や価格が入りきるまで少し待つ
             rows = page.evaluate(EXTRACT_JS)
+            if rows and not any(listing_from_tile(r) for r in rows):
+                # マスはあるのに1件も読めない = ページの形が想定と違う。中身を残して調べられるようにする
+                self._debug(page, "unparsed", status, body)
+                if os.environ.get("WATCHER_DEBUG"):
+                    for r in rows[:3]:
+                        print(f"  [DEBUG] tile={json.dumps(r, ensure_ascii=False)[:300]}")
         finally:
             page.close()
 
