@@ -242,6 +242,19 @@ class CycleTest(unittest.TestCase):
         self.assertFalse(status["ok"])
         self.assertEqual(status["message"], "1件の検索で取得に失敗しました")
 
+    def test_all_empty_is_not_reported_as_normal(self):
+        # GitHub のサーバーからは4つの検索がすべて0件になり、それでも「正常」と出ていた
+        rules = [dict(self.RULE, name="1"), dict(self.RULE, name="2")]
+        original, w.SLEEP = w.SLEEP, lambda s: None
+        try:
+            status = w.run_cycle({"items": rules}, fetcher=lambda url: [], **self.paths)
+        finally:
+            w.SLEEP = original
+        self.assertFalse(status["ok"])
+        self.assertEqual(status["message"], w.ALL_EMPTY_MESSAGE)
+        widget = json.loads(self.paths["widget_path"].read_text(encoding="utf-8"))
+        self.assertFalse(widget["check_ok"])
+
     def test_block_stops_remaining_searches(self):
         rules = [dict(self.RULE, name="1"), dict(self.RULE, name="2")]
         calls = []

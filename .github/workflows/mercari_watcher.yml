@@ -9,6 +9,11 @@ on:
     # 毎時0分・30分は特に混むため、17分・47分にずらしている。
     - cron: "17,47 * * * *"
   workflow_dispatch:
+    inputs:
+      debug:
+        description: "原因調べ用に、表示されたページの様子を残す"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -55,11 +60,21 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
+          WATCHER_DEBUG: ${{ inputs.debug && '1' || '' }}
         # 失敗してもすぐには止めず、結果ファイルを保存してから最後に失敗を知らせる
         run: |
           set +e
           python watcher.py --once
           echo "code=$?" >> "$GITHUB_OUTPUT"
+
+      - name: 原因調べ用の画面を残す
+        if: always() && inputs.debug
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-screens
+          path: debug/
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: 結果を保存する
         if: always()

@@ -45,6 +45,7 @@ SEEN_KEEP_PER_RULE = 600
 PAGE_TIMEOUT_MS = 30_000
 RESULTS_TIMEOUT_MS = 25_000
 
+ALL_EMPTY_MESSAGE = "すべての検索が0件でした（検索結果を取れていない可能性があります）"
 NO_RESULTS_TEXT = "出品された商品がありません"
 BLOCK_PATTERNS = (
     "captcha",
@@ -311,6 +312,21 @@ class MercariBrowser:
             print("  Playwright の Chromium が見つからないため、Edge で確認します")
             return self._pw.chromium.launch(headless=True, channel="msedge")
 
+    def _debug(self, page, label: str, status: int | None, body: str) -> None:
+        """WATCHER_DEBUG=1 のとき、実際に表示されたページの様子を残す（原因調べ用）。"""
+        if not os.environ.get("WATCHER_DEBUG"):
+            return
+        self._debug_count = getattr(self, "_debug_count", 0) + 1
+        print(f"  [DEBUG] {label} HTTP={status} URL={page.url}")
+        print(f"  [DEBUG] title={page.title()!r}")
+        print("  [DEBUG] body=" + re.sub(r"\s+", " ", body)[:600])
+        out = HERE / "debug"
+        out.mkdir(exist_ok=True)
+        try:
+            page.screenshot(path=str(out / f"{self._debug_count:02d}-{label}.png"), full_page=False)
+        except Exception as exc:  # 画面の保存に失敗しても本体は止めない
+            print(f"  [DEBUG] screenshot failed: {exc}")
+
     def close(self) -> None:
         try:
             self._browser.close()
@@ -329,6 +345,7 @@ class MercariBrowser:
                 body = page.inner_text("body") if page.query_selector("body") else ""
                 if is_blocked_page(title, body, status):
                     raise BlockedError(f"アクセス制限を検知しました（HTTP {status}）")
+                self._debug(page, "timeout", status, body)
                 raise FetchError(f"検索結果が {RESULTS_TIMEOUT_MS // 1000} 秒以内に表示されませんでした（HTTP {status}）")
 
             title = page.title()
@@ -336,6 +353,7 @@ class MercariBrowser:
             if is_blocked_page(title, body, status):
                 raise BlockedError(f"アクセス制限を検知しました（HTTP {status}）")
             if NO_RESULTS_TEXT in body and not page.query_selector('[data-testid="item-cell"]'):
+                self._debug(page, "no-results", status, body)
                 return []
             page.wait_for_timeout(800)  # 画像や価格が入りきるまで少し待つ
             rows = page.evaluate(EXTRACT_JS)
@@ -573,13 +591,17 @@ def run_cycle(
         message = f"{len(errors)}件の検索で取得に失敗しました"
     elif not results:
         message = "監視する検索がありません"
+    elif len(results) >= 2 and all(r.found == 0 for r in results):
+        # 広い検索がすべて0件になることはまずない。実際、GitHub のサーバーからは
+        # 結果が空のページが返り、家のPCでは同じ検索で15件ずつ取れていた（2027-01-02 確認）。
+        message = ALL_EMPTY_MESSAGE
     else:
         message = "正常"
 
     status = {
         "version": 2,
         "updated_at": now_jst().isoformat(),
-        "ok": not errors and not blocked,
+        "ok": not errors and not blocked and message != ALL_EMPTY_MESSAGE,
         "message": message,
         "notify_problems": sorted(set(problems))[:5],
         "rules": [asdict(r) for r in results],
@@ -694,7 +716,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"結果: {status['message']}")
         if status["message"].startswith("止めました"):
             return 2
-        if status["message"] == "すべての検索で取得に失敗しました":
+        if status["message"] in ("すべての検索で取得に失敗しました", ALL_EMPTY_MESSAGE):
             return 1
         return 0
 
