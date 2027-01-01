@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "updated_at": "2027-01-02T01:12:54+09:00",
+  "updated_at": "2027-01-02T01:16:23+09:00",
   "check_ok": false,
-  "check_message": "すべての検索が0件でした（検索結果を取れていない可能性があります）",
+  "check_message": "すべての検索で取得に失敗しました",
   "min_profit": 3000,
   "candidates": {
     "qualified": 0,
