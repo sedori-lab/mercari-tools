@@ -52,6 +52,17 @@
 
 - まずはアプリを「ホーム画面に追加」して、アイコンから開く方法が確実です
 - Web ページをそのまま表示するウィジェットのアプリを使う場合は、`widget.html` の URL を指定してください。高さ200px未満では数字だけ、幅200px未満では文字を小さくして表示します
+- 数字だけを自分で並べたいときは、ウィジェット作成アプリ **KWGT** の「テキスト」に次の式を書くと `widget.json` の値を表示できます（式の書き方は [KWGT の公式説明](https://docs.kustom.rocks/docs/reference/functions/wg/) のとおり。実機では未確認です）
+
+| 表示したいもの | KWGT の式 |
+|---|---|
+| 基準クリアの件数 | `$wg("https://sedori-lab.github.io/mercari-tools/widget.json", json, ".candidates.qualified")$` |
+| 値下げ待ちの件数 | `$wg("https://sedori-lab.github.io/mercari-tools/widget.json", json, ".candidates.waiting")$` |
+| チェックの状態（正常 など） | `$wg("https://sedori-lab.github.io/mercari-tools/widget.json", json, ".check_message")$` |
+| 1件目の商品名 | `$wg("https://sedori-lab.github.io/mercari-tools/widget.json", json, ".candidates.top[0].title")$` |
+| 1件目の価格 | `$wg("https://sedori-lab.github.io/mercari-tools/widget.json", json, ".candidates.top[0].price")$` |
+
+KWGT は取得した内容をしばらく保存するため、更新がすぐに反映されないことがあります。
 
 ## 新着チェック
 
