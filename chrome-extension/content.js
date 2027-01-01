@@ -159,7 +159,7 @@ input { width: 100%; height: 40px; padding: 0 10px; font: inherit; font-size: 16
 ul { list-style: none; margin: 0; padding: 0; }
 li { padding: 3px 0 3px 12px; position: relative; font-size: 13px; }
 li::before { content: ""; position: absolute; left: 0; top: 11px; width: 6px; height: 6px; border-radius: 1px; background: currentColor; }
-li.care { color: inherit; } li.care::before { background: #b08a2e; }
+li.care { color: inherit; } li.care::before { background: #8c6d1f; }
 li.info { color: inherit; } li.info::before { background: #1e6b45; }
 .acts { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 12px; }
 .btn { height: 40px; border: 1px solid #1d1c1a; border-radius: 8px; background: #1d1c1a; color: #fff; font: inherit; font-weight: 600; cursor: pointer; padding: 0 12px; }
