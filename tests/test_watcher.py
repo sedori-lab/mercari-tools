@@ -374,6 +374,50 @@ class CardWatchTest(unittest.TestCase):
             w.item_state_from_page({"price": "US$ 16.13", "button": "購入手続きへ"})
 
 
+class MarketTest(unittest.TestCase):
+    RULE = {
+        "name": "STUSSY コーチジャケット",
+        "url": "https://jp.mercari.com/search?keyword=STUSSY%20%E3%82%B3%E3%83%BC%E3%83%81%E3%82%B8%E3%83%A3%E3%82%B1%E3%83%83%E3%83%88"
+               "&exclude_keyword=%E3%82%AD%E3%83%83%E3%82%BA&status=on_sale&price_max=4999&category_id=2&shipping_payer_id=2",
+        "require": [["STUSSY"], ["コーチ"]],
+    }
+
+    def test_sold_url_drops_buy_limits(self):
+        p = q(w.sold_search_url(self.RULE["url"]))
+        self.assertEqual(p["status"], ["sold_out"])
+        self.assertNotIn("price_max", p)
+        self.assertNotIn("shipping_payer_id", p)
+        self.assertEqual(p["category_id"], ["2"])
+        self.assertEqual(p["exclude_keyword"], ["キッズ"])
+
+    def test_summary_uses_only_matching_titles(self):
+        items = [w.Listing(f"m{i}", "STUSSY コーチジャケット", price, "u") for i, price in enumerate([5000, 6800, 7200, 9000, 12000])]
+        items.append(w.Listing("m9", "Levi's Tシャツ", 800, "u"))            # 関係ない商品は数えない
+        items.append(w.Listing("m8", "STUSSY コーチジャケット", 100, "u", is_auction=True))
+        self.assertEqual(w.summarize_market(items, self.RULE), {"count": 5, "median": 7200, "low": 6800, "high": 9000})
+        self.assertEqual(w.summarize_market([], self.RULE), {"count": 0})
+
+    def test_market_checked_once_a_day(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            paths = dict(seen_path=d / "s.json", status_path=d / "st.json", widget_path=d / "w.json", cards_path=d / "c.json")
+            calls = []
+
+            def fetcher(url):
+                calls.append(url)
+                return [w.Listing("m1", "STUSSY コーチ", 6000, "u"), w.Listing("m2", "STUSSY コーチ", 8000, "u")]
+            original, w.SLEEP = w.SLEEP, lambda s: None
+            try:
+                st = w.run_cycle({"items": [self.RULE]}, fetcher=fetcher, check_market=True, **paths)
+                self.assertEqual(st["market"][self.RULE["name"]]["median"], 7000)
+                self.assertEqual(len(calls), 2)          # 検索 + 相場
+                st = w.run_cycle({"items": [self.RULE]}, fetcher=fetcher, check_market=True, **paths)
+                self.assertEqual(len(calls), 3)          # 2回目は相場を見に行かない
+                self.assertEqual(st["market"][self.RULE["name"]]["median"], 7000)  # 前回の結果を残す
+            finally:
+                w.SLEEP = original
+
+
 class MainTest(unittest.TestCase):
     def test_mock_dry_run_exit_code(self):
         root = Path(w.__file__).parent

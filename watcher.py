@@ -46,6 +46,7 @@ PAGE_TIMEOUT_MS = 30_000
 RESULTS_TIMEOUT_MS = 45_000  # 混んでいると25秒以上かかることがある（2027-01-02 確認）
 
 USD_MESSAGE = "価格がドル表示でした（海外のサーバーからは円の価格が読めません。家のPCで動かしてください）"
+MARKET_INTERVAL_HOURS = 24  # 売り切れ相場は1日1回で十分（アクセスを増やしすぎない）
 ALL_EMPTY_MESSAGE = "すべての検索が0件でした（検索結果を取れていない可能性があります）"
 NO_RESULTS_TEXT = "出品された商品がありません"
 BLOCK_PATTERNS = (
@@ -158,6 +159,33 @@ def normalize_search_url(url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
 
 
+def sold_search_url(url: str) -> str:
+    """見張る検索と同じ言葉・カテゴリで「売り切れ」を新しい順に見る URL（相場を確かめる用）。
+
+    仕入れの上限（price_max）や送料の条件は外す。売れた値段は上限より高いのがふつうのため。
+    """
+    parts = urlsplit(normalize_search_url(url))
+    params = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+              if k not in ("status", "price_max", "price_min", "shipping_payer_id")]
+    params.append(("status", "sold_out"))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(params, quote_via=quote, safe="|,"), ""))
+
+
+def summarize_market(items: list[Listing], rule: dict[str, Any]) -> dict[str, Any]:
+    """売り切れの価格から、中央値と真ん中半分の範囲を出す。商品名が条件に合うものだけを使う。"""
+    prices = sorted(i.price for i in items if not i.is_auction and title_ok(i, rule)[0])
+    if not prices:
+        return {"count": 0}
+    n = len(prices)
+    mid = prices[n // 2] if n % 2 else (prices[n // 2 - 1] + prices[n // 2]) // 2
+    return {
+        "count": n,
+        "median": mid,
+        "low": prices[(n - 1) // 4],        # 下から4分の1
+        "high": prices[(3 * (n - 1)) // 4],  # 上から4分の1
+    }
+
+
 # ---------------------------------------------------------------- 一覧の解析
 
 def parse_price(text: str) -> int | None:
@@ -238,6 +266,11 @@ def should_keep(item: Listing, rule: dict[str, Any]) -> tuple[bool, str]:
         return False, "オークション"
     if item.price > max_price:
         return False, "価格上限超え"
+    return title_ok(item, rule)
+
+
+def title_ok(item: Listing, rule: dict[str, Any]) -> tuple[bool, str]:
+    """除外ワードと必須ワードだけで判断する（価格は見ない）。"""
     title = fold(item.title)
     excludes = rule.get("exclude_keywords")
     if excludes is None:
@@ -601,6 +634,7 @@ def run_cycle(
     mock_data: dict[str, list[Listing]] | None = None,
     fetcher: Any = None,
     item_fetcher: Any = None,
+    check_market: bool = False,
 ) -> dict[str, Any]:
     """全部の検索を1回ずつ確認し、status（dict）を返す。
 
@@ -620,6 +654,8 @@ def run_cycle(
     card_targets = [c for c in cards.get("items", []) if isinstance(c, dict)
                     and c.get("state") != "sold" and item_id_from_url(c.get("url", ""))]
     previous_cards = previous.get("cards", {}) if isinstance(previous, dict) else {}
+    previous_market = previous.get("market", {}) if isinstance(previous, dict) and isinstance(previous.get("market"), dict) else {}
+    market: dict[str, Any] = {}
     card_checks: dict[str, Any] = {}
 
     browser = None
@@ -682,6 +718,39 @@ def run_cycle(
                 seen[name] = rule_seen
             if first_time:
                 print(f"  初回のため {result.new} 件を記録しました（通知はしません）")
+
+        # 売り切れの相場を、1日1回だけ確かめる（想定売値が高すぎないかを数字で見るため）
+        if check_market and fetcher is not None and not blocked:
+            for rule in rules:
+                name = str(rule.get("name", ""))
+                before = previous_market.get(name, {}) if isinstance(previous_market.get(name), dict) else {}
+                try:
+                    age = now_jst() - datetime.fromisoformat(str(before.get("checked_at")))
+                    if age < timedelta(hours=MARKET_INTERVAL_HOURS):
+                        continue
+                except (TypeError, ValueError):
+                    pass
+                if requests_made > 0:
+                    SLEEP(delay)
+                requests_made += 1
+                url = sold_search_url(str(rule.get("url", "")))
+                print(f"[{now_jst():%H:%M:%S}] 相場を確認中: {name}")
+                entry: dict[str, Any] = {"checked_at": now_jst().isoformat(), "url": url}
+                try:
+                    entry.update(summarize_market(fetcher(url), rule))
+                except BlockedError as exc:
+                    blocked = str(exc)
+                    print(f"  [STOP] {blocked}", file=sys.stderr)
+                    break
+                except Exception as exc:
+                    entry["error"] = str(exc).splitlines()[0][:200]
+                    print(f"  [ERROR] {entry['error']}", file=sys.stderr)
+                else:
+                    if entry.get("count"):
+                        print(f"  売り切れ {entry['count']}件 中央値 {entry['median']:,}円（{entry['low']:,}〜{entry['high']:,}円）")
+                    else:
+                        print("  条件に合う売り切れがありませんでした")
+                market[name] = entry
 
         # 値下げ待ちの候補を見に行く（検索が止められた回は行かない）
         if item_fetcher is not None and not blocked:
@@ -757,6 +826,7 @@ def run_cycle(
         "rules": [asdict(r) for r in results],
         "recent": recent[:RECENT_KEEP],
         "cards": {**(previous_cards if isinstance(previous_cards, dict) else {}), **card_checks},
+        "market": {k: v for k, v in {**previous_market, **market}.items() if k in {str(r.get("name", "")) for r in rules}},
     }
     if not dry_run:
         save_seen(seen_path, seen)
@@ -869,7 +939,7 @@ def main(argv: list[str] | None = None) -> int:
     paths = dict(seen_path=args.seen, status_path=args.status, widget_path=args.widget, cards_path=args.cards)
 
     def one() -> int:
-        status = run_cycle(config, dry_run=args.dry_run, mock_data=mock, **paths)
+        status = run_cycle(config, dry_run=args.dry_run, mock_data=mock, check_market=mock is None, **paths)
         print(f"結果: {status['message']}")
         if status["message"].startswith("止めました"):
             return 2

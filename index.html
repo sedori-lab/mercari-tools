@@ -569,7 +569,7 @@ function renderWatch(status, watchlist, error) {
     const stale = Date.now() - new Date(status.updated_at).getTime() > 1000 * 60 * 60 * 8;
     bad = !status.ok || stale;
     const detail = [`最終確認 ${S.when(status.updated_at)}（${S.ago(status.updated_at)}）`];
-    if (stale) detail.push("8時間以上確認が止まっています。GitHub の Actions を確認してください。");
+    if (stale) detail.push("8時間以上確認が止まっています。家のPCが起動しているか、自動確認（register_task.ps1）が登録されているかを確かめてください。");
     (status.notify_problems || []).forEach((p) => detail.push(`通知の送信に失敗: ${p}`));
     box.replaceChildren(el("div", { class: `status${bad ? " bad" : ""}` }, el("b", {}, status.ok ? "問題なく動いています" : status.message || "一部失敗しました"), el("span", {}, detail.join("　"))));
   }
@@ -597,8 +597,19 @@ function renderWatch(status, watchlist, error) {
     if (r.enabled === false) line2 = "停止中";
     else if (res && res.error) line2 = `失敗: ${res.error}`;
     else if (res) line2 = `前回 ${res.found}件を確認・新着${res.new}件・通知${res.matched}件`;
+    // 売り切れ相場（1日1回）。想定売値が相場より高すぎないかを見比べる
+    const mk = status && status.market && status.market[r.name];
+    let line3 = null;
+    if (mk && mk.count) {
+      const high = resale && toInt(mk.median) < resale * 0.85;
+      line3 = el("div", { class: `s num${high ? " short" : ""}` },
+        `売り切れ相場 ${yen(toInt(mk.median))}（${mk.count}件・${yen(toInt(mk.low))}〜${yen(toInt(mk.high))}）` +
+        (high ? "　想定売値が相場より高めです" : ""));
+    } else if (mk && mk.count === 0) {
+      line3 = el("div", { class: "s" }, "売り切れ相場: 条件に合う売り切れが見つかりませんでした");
+    }
     const url = S.searchUrl(r.url);
-    const body = [el("div", { class: "t" }, String(r.name || "")), el("div", { class: "s num" }, line1), el("div", { class: `s${res && res.error ? " short" : ""}` }, line2)];
+    const body = [el("div", { class: "t" }, String(r.name || "")), el("div", { class: "s num" }, line1), el("div", { class: `s${res && res.error ? " short" : ""}` }, line2), line3];
     return el("li", {}, url ? el("a", { href: url, target: "_blank", rel: "noopener" }, body) : body);
   }) : [el("li", { class: "s" }, "見張っている検索はありません。")]));
 }
