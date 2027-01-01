@@ -1,32 +1,29 @@
 {
-  "POLO SPORT ダウン（5,000円未満・新着）": [
+  "POLO SPORT ダウン": [
     {
       "item_id": "m10000000001",
       "title": "90s POLO SPORT ダウンジャケット 星条旗 M",
       "price": 4500,
-      "url": "https://jp.mercari.com/item/m10000000001",
-      "raw_text": "送料込み 目立った傷や汚れなし"
+      "url": "https://jp.mercari.com/item/m10000000001"
     },
     {
       "item_id": "m10000000002",
       "title": "POLO SPORT ダウンジャケット L",
       "price": 3200,
       "url": "https://jp.mercari.com/item/m10000000002",
-      "raw_text": "現在 ¥3,200 オークション"
+      "is_auction": true
     },
     {
       "item_id": "m10000000003",
       "title": "POLO SPORT ダウン キッズ 140",
       "price": 2900,
-      "url": "https://jp.mercari.com/item/m10000000003",
-      "raw_text": "送料込み"
+      "url": "https://jp.mercari.com/item/m10000000003"
     },
     {
       "item_id": "m10000000004",
       "title": "POLO SPORT ダウンジャケット XL",
       "price": 6800,
-      "url": "https://jp.mercari.com/item/m10000000004",
-      "raw_text": "送料込み"
+      "url": "https://jp.mercari.com/item/m10000000004"
     }
   ]
 }

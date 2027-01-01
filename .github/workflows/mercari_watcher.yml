@@ -1,45 +1,91 @@
-name: Mercari Sedori Watcher
+name: 新着チェック
 
+# メルカリの検索結果を見て、条件に合う新着があれば通知する（閲覧と通知だけ）。
+# 結果は status.json / widget.json / seen_items.json としてこのリポジトリに保存し、
+# GitHub Pages のアプリとウィジェットが読む。
 on:
   schedule:
-    # 30分間隔で実行（UTC基準。不要な場合は無効化可能）
-    - cron: "*/30 * * * *"
+    # GitHub の定期実行は混雑時に遅れたり飛ばされたりする（公式ドキュメントに記載）。
+    # 毎時0分・30分は特に混むため、17分・47分にずらしている。
+    - cron: "17,47 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
 
+# 前の回が終わる前に次の回が来ても、同時には動かさない（seen_items.json の取り合いを防ぐ）
+concurrency:
+  group: mercari-watcher
+  cancel-in-progress: false
+
 jobs:
   watch:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
 
-      - name: Install Playwright & Chromium
+      - name: ライブラリを入れる
+        run: python -m pip install -r requirements.txt
+
+      - name: ブラウザのキャッシュ
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
+
+      - name: ブラウザを入れる
         run: |
-          python -m pip install --upgrade pip playwright
-          python -m playwright install chromium --with-deps
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            python -m playwright install-deps chromium
+          else
+            python -m playwright install --with-deps chromium
+          fi
 
-      - name: Run watcher (read-only notification)
+      - name: 新着を確認する
+        id: run
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
+        # 失敗してもすぐには止めず、結果ファイルを保存してから最後に失敗を知らせる
         run: |
+          set +e
           python watcher.py --once
+          echo "code=$?" >> "$GITHUB_OUTPUT"
 
-      - name: Commit updated seen_items.json
+      - name: 結果を保存する
+        if: always()
         run: |
-          if [ -f seen_items.json ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add seen_items.json
-            git diff --cached --quiet || (git commit -m "chore: update seen_items.json" && git push)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add seen_items.json status.json widget.json 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "変更なし"
+            exit 0
           fi
+          git commit -m "chore: 新着チェックの結果を更新"
+          # 途中で別の変更（watchlist.json の編集など）が入っていても push できるように取り込み直す
+          for i in 1 2 3; do
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME}" && git push && exit 0
+            sleep $((i * 5))
+          done
+          echo "::error::結果を保存できませんでした"
+          exit 1
+
+      - name: 確認の結果
+        if: always()
+        run: |
+          code="${{ steps.run.outputs.code }}"
+          case "$code" in
+            0) echo "正常に終わりました" ;;
+            2) echo "::error::アクセス制限の表示が出たため止めました。しばらく間をあけてください"; exit 1 ;;
+            *) echo "::error::検索結果を取得できませんでした（終了コード ${code:-不明}）"; exit 1 ;;
+          esac

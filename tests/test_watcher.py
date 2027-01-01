@@ -1,0 +1,277 @@
+"""watcher.py のテスト（サイトには接続しない）。
+
+実行: python -m unittest discover -s tests -v
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import watcher as w  # noqa: E402
+
+
+def q(url: str) -> dict[str, list[str]]:
+    return parse_qs(urlsplit(url).query)
+
+
+class CalcTest(unittest.TestCase):
+    def test_profit_matches_known_cards(self):
+        # 会話中で手計算した値と一致すること
+        self.assertEqual(w.calc_profit(7500, 3500, 750), 2125)
+        self.assertEqual(w.calc_profit(6800, 2500, 750), 2530)
+        self.assertEqual(w.calc_profit(9400, 4999, 750), 2241)
+
+    def test_max_buy(self):
+        self.assertEqual(w.calc_max_buy(7500, 750, 3000), 2625)
+        self.assertEqual(w.calc_max_buy(6800, 750, 3000), 2030)
+        self.assertEqual(w.calc_max_buy(9400, 750, 3000), 4240)
+
+    def test_to_int_handles_japanese_input(self):
+        self.assertEqual(w.to_int("３，５００円"), 3500)
+        self.assertEqual(w.to_int("¥4,999"), 4999)
+        self.assertEqual(w.to_int(""), 0)
+        self.assertEqual(w.to_int(None, 7), 7)
+        self.assertEqual(w.to_int(True, 5), 5)
+
+
+class UrlTest(unittest.TestCase):
+    def test_minus_words_move_to_exclude_keyword(self):
+        url = "https://jp.mercari.com/search?keyword=POLO+SPORT+%E3%83%80%E3%82%A6%E3%83%B3+-%E3%82%AD%E3%83%83%E3%82%BA+-%E9%A2%A8&status=on_sale"
+        out = q(w.normalize_search_url(url))
+        self.assertEqual(out["keyword"], ["POLO SPORT ダウン"])
+        self.assertEqual(out["exclude_keyword"], ["キッズ 風"])
+        self.assertEqual(out["status"], ["on_sale"])
+
+    def test_existing_exclude_is_merged_without_duplicates(self):
+        url = "https://jp.mercari.com/search?keyword=STUSSY%20-%E3%82%AD%E3%83%83%E3%82%BA&exclude_keyword=%E3%82%AD%E3%83%83%E3%82%BA%20%E5%AD%90%E4%BE%9B"
+        out = q(w.normalize_search_url(url))
+        self.assertEqual(out["exclude_keyword"], ["キッズ 子供"])
+
+    def test_clean_url_keeps_all_params(self):
+        url = "https://jp.mercari.com/search?keyword=STUSSY&status=sold_out%7Ctrading&item_condition_id=1,2,3"
+        out = q(w.normalize_search_url(url))
+        self.assertEqual(out["status"], ["sold_out|trading"])
+        self.assertEqual(out["item_condition_id"], ["1,2,3"])
+        self.assertNotIn("exclude_keyword", out)
+
+    def test_watchlist_urls_have_no_minus_words(self):
+        data = json.loads((Path(w.__file__).parent / "watchlist.json").read_text(encoding="utf-8"))
+        for rule in data["items"]:
+            kw = q(rule["url"]).get("keyword", [""])[0]
+            self.assertFalse(any(t.startswith("-") for t in kw.split()), rule["name"])
+
+
+class TileTest(unittest.TestCase):
+    def test_normal_tile(self):
+        item = w.listing_from_tile({
+            "href": "/item/m28938620896",
+            "name": "VISION STREET WEAR コーチジャケット XL",
+            "price": "¥\n2,800",
+            "img": "https://static.mercdn.net/thumb/item/webp/m28938620896_1.jpg?1798811765",
+        })
+        self.assertEqual(item.item_id, "m28938620896")
+        self.assertEqual(item.price, 2800)
+        self.assertFalse(item.is_auction)
+        self.assertEqual(item.url, "https://jp.mercari.com/item/m28938620896")
+        self.assertTrue(item.image_url.endswith("_1.jpg"))
+
+    def test_auction_tile(self):
+        item = w.listing_from_tile({"href": "/item/m47160888096", "name": "Stussy", "price": "現在 ¥\n4,500"})
+        self.assertTrue(item.is_auction)
+        keep, reason = w.should_keep(item, {"max_price": 4999})
+        self.assertFalse(keep)
+        self.assertEqual(reason, "オークション")
+
+    def test_shops_tile_and_alt_fallback(self):
+        item = w.listing_from_tile({"href": "/shops/product/2JbdZZv5jTuBpqbRw78BHo", "alt": "NIKE ACG スウェットのサムネイル", "price": "¥3,879"})
+        self.assertEqual(item.url, "https://jp.mercari.com/shops/product/2JbdZZv5jTuBpqbRw78BHo")
+        self.assertEqual(item.title, "NIKE ACG スウェット")
+
+    def test_broken_tiles_are_ignored(self):
+        self.assertIsNone(w.listing_from_tile({"href": "/user/profile/1", "price": "¥100"}))
+        self.assertIsNone(w.listing_from_tile({"href": "/item/m1", "price": "売り切れ"}))
+
+
+class FilterTest(unittest.TestCase):
+    def test_default_excludes_apply_when_rule_has_none(self):
+        item = w.Listing("m1", "POLO SPORT ダウン キッズ 140", 2900, "u")
+        self.assertEqual(w.should_keep(item, {}), (False, "除外ワード"))
+
+    def test_price_limit(self):
+        item = w.Listing("m1", "POLO SPORT ダウン", 6800, "u")
+        self.assertEqual(w.should_keep(item, {"max_price": 4999}), (False, "価格上限超え"))
+
+    # 2027-01-02 の実際の検索で「STUSSY コーチジャケット」に Levi's の Tシャツ（750円）が混ざっていた。
+    # 売値7,500円で計算すると利益4,875円になり、誤って通知してしまうため、商品名でも確かめる。
+    STUSSY = {
+        "url": "https://jp.mercari.com/search?keyword=STUSSY%20%E3%82%B3%E3%83%BC%E3%83%81%E3%82%B8%E3%83%A3%E3%82%B1%E3%83%83%E3%83%88",
+        "require": [["STUSSY", "ステューシー"], ["コーチ", "COACH"]],
+    }
+
+    def test_unrelated_brand_is_dropped(self):
+        item = w.Listing("m36253317924", "Levi's リーバイス ロゴプリント Tシャツ ホワイト", 750, "u")
+        self.assertEqual(w.should_keep(item, self.STUSSY), (False, "商品名が条件と違う"))
+        item = w.Listing("m28938620896", "VISION STREET WEAR コーチジャケット グレンチェック XL", 2800, "u")
+        self.assertEqual(w.should_keep(item, self.STUSSY), (False, "商品名が条件と違う"))
+
+    def test_spelling_variants_match(self):
+        for title in ["Stussy コーチジャケット S", "ｓｔｕｓｓｙ　ｺｰﾁｼﾞｬｹｯﾄ", "ステューシー COACH JACKET", "stussy coach jkt"]:
+            self.assertEqual(w.should_keep(w.Listing("m1", title, 3000, "u"), self.STUSSY), (True, "OK"), title)
+
+    def test_default_requirement_comes_from_keyword(self):
+        rule = {"url": "https://jp.mercari.com/search?keyword=POLO%20SPORT%20%E3%83%80%E3%82%A6%E3%83%B3"}
+        self.assertEqual(w.required_groups(rule), [["polo"], ["sport"], ["ダウン"]])
+        self.assertEqual(w.should_keep(w.Listing("m1", "polo sport ダウンジャケット", 3000, "u"), rule), (True, "OK"))
+        self.assertEqual(w.should_keep(w.Listing("m1", "ラルフローレン ダウン", 3000, "u"), rule), (False, "商品名が条件と違う"))
+
+    def test_watchlist_rules_have_requirements(self):
+        data = json.loads((Path(__file__).resolve().parents[1] / "watchlist.json").read_text(encoding="utf-8"))
+        for rule in data["items"]:
+            self.assertTrue(w.required_groups(rule), rule["name"])
+
+
+class BlockTest(unittest.TestCase):
+    def test_status_codes(self):
+        self.assertTrue(w.is_blocked_page("", "", 403))
+        self.assertTrue(w.is_blocked_page("", "", 429))
+        self.assertFalse(w.is_blocked_page("メルカリ", "商品一覧", 200))
+
+    def test_captcha_text(self):
+        self.assertTrue(w.is_blocked_page("Just a moment", "Please verify you are human", 200))
+
+
+class CycleTest(unittest.TestCase):
+    RULE = {
+        "name": "POLO SPORT ダウン",
+        "url": "https://jp.mercari.com/search?keyword=POLO%20SPORT%20%E3%83%80%E3%82%A6%E3%83%B3",
+        "max_price": 4999,
+        "target_resale": 14000,
+        "shipping_cost": 850,
+        "min_profit": 3000,
+    }
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = Path(self.tmp.name)
+        self.paths = dict(
+            seen_path=d / "seen.json",
+            status_path=d / "status.json",
+            widget_path=d / "widget.json",
+            cards_path=d / "cards.json",
+        )
+        self.paths["cards_path"].write_text(json.dumps({
+            "min_profit": 3000,
+            "items": [
+                {"title": "A", "price": 2500, "resale": 6800, "shipping": 750, "url": "https://jp.mercari.com/item/m1"},
+                {"title": "B", "price": 1000, "resale": 9000, "shipping": 750, "url": "https://jp.mercari.com/item/m2"},
+                {"title": "C", "price": 1000, "resale": 9000, "shipping": 750, "state": "sold", "url": "x"},
+            ],
+        }, ensure_ascii=False), encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_with(self, listings):
+        return w.run_cycle({"items": [self.RULE]}, mock_data={self.RULE["name"]: listings}, **self.paths)
+
+    def test_first_run_only_records(self):
+        first = [w.Listing("m1", "90s POLO SPORT ダウン M", 4500, "https://jp.mercari.com/item/m1")]
+        status = self.run_with(first)
+        self.assertTrue(status["ok"])
+        self.assertEqual(status["rules"][0]["matched"], 0)
+        self.assertTrue(status["rules"][0]["seeded"])
+        self.assertEqual(status["recent"], [])
+
+    def test_second_run_notifies_only_new_good_items(self):
+        self.run_with([w.Listing("m1", "古い出品", 4000, "u1")])
+        status = self.run_with([
+            w.Listing("m1", "古い出品", 4000, "u1"),
+            w.Listing("m2", "90s POLO SPORT ダウン M", 4500, "https://jp.mercari.com/item/m2"),
+            w.Listing("m3", "POLO SPORT ダウン L", 3200, "u3", is_auction=True),
+            w.Listing("m4", "POLO SPORT ダウン キッズ", 2900, "u4"),
+        ])
+        rule = status["rules"][0]
+        self.assertEqual(rule["new"], 3)
+        self.assertEqual(rule["matched"], 1)
+        self.assertEqual(rule["skipped"], {"オークション": 1, "除外ワード": 1})
+        entry = status["recent"][0]
+        self.assertEqual(entry["id"], "m2")
+        self.assertEqual(entry["profit"], w.calc_profit(14000, 4500, 850))
+        self.assertEqual(entry["max_buy"], w.calc_max_buy(14000, 850, 3000))
+        # 3回目は同じ商品で再通知しない
+        status = self.run_with([w.Listing("m2", "90s POLO SPORT ダウン M", 4500, "u2")])
+        self.assertEqual(status["rules"][0]["matched"], 0)
+        self.assertEqual(len(status["recent"]), 1)
+
+    def test_files_are_written_and_widget_is_small(self):
+        self.run_with([])
+        saved = json.loads(self.paths["status_path"].read_text(encoding="utf-8"))
+        self.assertEqual(saved["message"], "正常")
+        widget = json.loads(self.paths["widget_path"].read_text(encoding="utf-8"))
+        self.assertEqual(widget["candidates"]["qualified"], 1)  # B だけが 3,000円以上
+        self.assertEqual(widget["candidates"]["waiting"], 1)    # A（C は売り切れなので除外）
+        self.assertEqual(widget["candidates"]["top"][0]["title"], "B")
+        self.assertLess(len(json.dumps(widget, ensure_ascii=False).encode()), 4000)
+
+    def test_one_failed_search_does_not_stop_others(self):
+        rules = [dict(self.RULE, name="壊れた検索"), dict(self.RULE, name="正常な検索")]
+
+        calls = []
+
+        def mixed(url):
+            calls.append(url)
+            if len(calls) == 1:
+                raise w.FetchError("読み込み失敗")
+            return []
+
+        waits = []
+        original, w.SLEEP = w.SLEEP, waits.append
+        try:
+            status = w.run_cycle({"items": rules, "delay_between_queries_seconds": 0}, fetcher=mixed, **self.paths)
+        finally:
+            w.SLEEP = original
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(waits, [5])  # 失敗の後でも最低5秒あける
+        self.assertFalse(status["ok"])
+        self.assertEqual(status["message"], "1件の検索で取得に失敗しました")
+
+    def test_block_stops_remaining_searches(self):
+        rules = [dict(self.RULE, name="1"), dict(self.RULE, name="2")]
+        calls = []
+
+        def blocked(url):
+            calls.append(url)
+            raise w.BlockedError("アクセス制限を検知しました（HTTP 403）")
+
+        status = w.run_cycle({"items": rules}, fetcher=blocked, **self.paths)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(status["message"].startswith("止めました"))
+        self.assertEqual(status["rules"][1]["error"], "アクセス制限のため未確認")
+
+    def test_disabled_rule_is_skipped(self):
+        status = w.run_cycle({"items": [dict(self.RULE, enabled=False)]}, mock_data={}, **self.paths)
+        self.assertEqual(status["rules"], [])
+        self.assertEqual(status["message"], "監視する検索がありません")
+
+    def test_old_seen_format_is_accepted(self):
+        self.paths["seen_path"].write_text("[]", encoding="utf-8")
+        status = self.run_with([w.Listing("m9", "x", 1000, "u")])
+        self.assertTrue(status["rules"][0]["seeded"])
+
+
+class MainTest(unittest.TestCase):
+    def test_mock_dry_run_exit_code(self):
+        root = Path(w.__file__).parent
+        code = w.main(["--watchlist", str(root / "watchlist.json"), "--mock-file", str(root / "mock_items.json"), "--dry-run"])
+        self.assertEqual(code, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

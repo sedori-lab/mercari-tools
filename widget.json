@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "updated_at": "",
+  "check_ok": false,
+  "check_message": "まだ確認していません",
+  "min_profit": 3000,
+  "candidates": {
+    "qualified": 0,
+    "waiting": 3,
+    "top": [
+      {
+        "title": "STUSSY 白コーチジャケット（背面クローバー）",
+        "price": 2500,
+        "profit": 2530,
+        "max_buy": 2030,
+        "url": "https://jp.mercari.com/item/m17632161253",
+        "image": "https://static.mercdn.net/item/detail/orig/photos/m17632161253_2.jpg"
+      },
+      {
+        "title": "Champion リバースウィーブ YALE（USA製・赤単タグ）",
+        "price": 4999,
+        "profit": 2241,
+        "max_buy": 4240,
+        "url": "https://jp.mercari.com/item/m26502595800",
+        "image": "https://static.mercdn.net/thumb/item/webp/m26502595800_1.jpg"
+      },
+      {
+        "title": "90s POLO SPORT ハーフジップスウェット（マスタード）",
+        "price": 3500,
+        "profit": 2125,
+        "max_buy": 2625,
+        "url": "https://jp.mercari.com/item/m45193141616",
+        "image": "https://static.mercdn.net/thumb/item/webp/m45193141616_1.jpg"
+      }
+    ]
+  },
+  "recent": []
+}

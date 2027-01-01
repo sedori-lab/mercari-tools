@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>拡張の表示確認用（メルカリ商品ページの骨組みだけを再現）</title>
+<meta property="og:image" content="https://static.mercdn.net/item/detail/orig/photos/m17632161253_1.jpg">
+</head>
+<body>
+<!--
+  使い方: リポジトリ直下で `python -m http.server 8765` を動かし、
+  http://localhost:8765/tests/extension_fixture.html を開く。
+  ?case=sold / ?case=auction / ?case=bad で状態を切り替えられる。
+  data-testid はメルカリの実ページ（2027-01-02 確認）と同じ名前。
+-->
+<main>
+  <div data-testid="item-detail-container">
+    <h1 data-testid="name">Stussy コーチジャケット ホワイト</h1>
+    <div data-testid="price"><span>¥</span><span>2,500</span></div>
+    <p>2か月前</p>
+    <button data-testid="checkout-button">購入手続きへ</button>
+    <div data-testid="商品の状態">目立った傷や汚れなし<span>細かな使用感・傷・汚れはあるが、目立たない</span></div>
+    <div data-testid="配送料の負担">送料込み(出品者負担)</div>
+    <pre data-testid="description">背面に大きなグラフィック。目立ったシミなし。素人保管のため神経質な方はご遠慮ください。値引き交渉可能です。</pre>
+  </div>
+  <section data-testid="related-item-grid">関連商品: ジャンク 破れ オークション 着払い（ここは拡張が読まないこと）</section>
+</main>
+<script>
+const params = new URLSearchParams(location.search);
+const c = params.get("case");
+const box = document.querySelector('[data-testid="item-detail-container"]');
+if (c === "sold") box.querySelector('[data-testid="checkout-button"]').textContent = "売り切れました";
+if (c === "auction") { box.querySelector('[data-testid="price"]').textContent = "現在 ¥3,200"; box.querySelector('[data-testid="checkout-button"]').textContent = "入札する"; }
+if (c === "bad") {
+  box.querySelector('[data-testid="price"]').textContent = "¥5,800";
+  box.querySelector('[data-testid="商品の状態"]').textContent = "傷や汚れあり";
+  box.querySelector('[data-testid="配送料の負担"]').textContent = "着払い(購入者負担)";
+  box.querySelector('[data-testid="description"]').textContent = "袖に破れがあります。襟に黄ばみ。値下げ不可です。";
+  box.querySelector('[data-testid="name"]').textContent = "キッズ ナイロンジャケット";
+}
+// 拡張は /item/m… のときだけ動くので、URL をそれらしく変えてから読み込む
+history.replaceState(null, "", "/item/m17632161253" + location.search);
+const s = document.createElement("script");
+s.src = "/chrome-extension/content.js";
+document.body.append(s);
+</script>
+</body>
+</html>

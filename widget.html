@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>せどり帳（ウィジェット）</title>
+<style>
+:root { --bg:#fffdf8; --ink:#1d1c1a; --muted:#6b675f; --line:#dcd7cc; --good:#1e6b45; --short:#a2461f; }
+@media (prefers-color-scheme: dark) { :root { --bg:#211f1c; --ink:#eeebe4; --muted:#a39e94; --line:#3a3732; --good:#74c497; --short:#e7946a; } }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); }
+body { font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", sans-serif; font-size: 14px; line-height: 1.4; }
+a { color: inherit; text-decoration: none; }
+.w { display: block; padding: 12px 14px; max-width: 420px; }
+.head span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12px; color: var(--muted); }
+.head b { color: var(--ink); font-size: 13px; }
+.bad { color: var(--short); font-weight: 600; }
+.nums { display: flex; gap: 18px; margin: 6px 0 8px; font-variant-numeric: tabular-nums; }
+.nums div { font-size: 12px; color: var(--muted); }
+.nums strong { display: block; font-size: 26px; line-height: 1.15; color: var(--ink); }
+.nums strong.good { color: var(--good); }
+.pick { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 10px; align-items: center; border-top: 1px solid var(--line); padding-top: 8px; }
+.pick img, .pick .ph { width: 44px; height: 44px; border-radius: 6px; object-fit: cover; background: var(--line); display: block; }
+.pick > div { min-width: 0; }
+.t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.s { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.s .short { color: var(--short); font-weight: 600; }
+.s .good { color: var(--good); font-weight: 600; }
+.new { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+/* 小さいウィジェット（高さ200px未満）では、数字だけ出す */
+@media (max-height: 199px) { .pick, .new { display: none; } .nums strong { font-size: 30px; } }
+@media (max-width: 200px) { .nums { gap: 12px; } .nums strong { font-size: 22px; } .new { display: none; } }
+</style>
+</head>
+<body>
+<a class="w" id="root" href="./index.html" target="_top">
+  <div class="head"><b>せどり帳</b><span id="when">読み込み中</span></div>
+</a>
+<script src="./lib.js"></script>
+<script>
+"use strict";
+const S = window.Sedori;
+const { el, yen } = S;
+
+function render(w) {
+  const stale = !w.updated_at || Date.now() - new Date(w.updated_at).getTime() > 8 * 3600 * 1000;
+  const bad = !w.check_ok || stale;
+  const whenText = w.updated_at ? `確認 ${S.ago(w.updated_at)}` : "まだ確認していません";
+  const c = w.candidates || { qualified: 0, waiting: 0, top: [] };
+  const top = (c.top || [])[0];
+  const recent = (w.recent || [])[0];
+  const kids = [
+    el("div", { class: "head" }, el("b", {}, "せどり帳"), el("span", { class: bad ? "bad" : "" }, bad && w.updated_at ? `${whenText}・要確認` : whenText)),
+    el("div", { class: "nums" },
+      el("div", {}, el("strong", { class: c.qualified ? "good" : "" }, `${c.qualified}`), `利益${yen(w.min_profit || S.MIN_PROFIT)}以上`),
+      el("div", {}, el("strong", {}, `${c.waiting}`), "値下げ待ち")),
+  ];
+  if (top) {
+    const img = S.imageUrl(top.image);
+    const gap = (w.min_profit || S.MIN_PROFIT) - top.profit;
+    kids.push(el("div", { class: "pick" },
+      img ? el("img", { src: img, alt: "", referrerpolicy: "no-referrer" }) : el("div", { class: "ph" }),
+      el("div", {},
+        el("div", { class: "t" }, top.title),
+        el("div", { class: "s" }, `${yen(top.price)}・`, gap > 0
+          ? el("span", { class: "short" }, `あと${yen(gap)}（${yen(top.max_buy)}以下で達成）`)
+          : el("span", { class: "good" }, `利益 ${yen(top.profit)}`)))));
+  }
+  if (recent) {
+    kids.push(el("div", { class: "new" },
+      el("div", { class: "s" }, `新着 ${S.ago(recent.found_at)}`),
+      el("div", { class: "t" }, `${yen(recent.price)}　${recent.title}`)));
+  }
+  document.getElementById("root").replaceChildren(...kids);
+}
+
+async function load() {
+  try {
+    render(await S.getJSON("./widget.json"));
+  } catch (e) {
+    document.getElementById("when").textContent = "読み込めませんでした";
+  }
+}
+load();
+setInterval(load, 10 * 60 * 1000);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") load(); });
+</script>
+</body>
+</html>

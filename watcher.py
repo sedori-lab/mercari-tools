@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-メルカリ新着監視＆通知ボット（閲覧・通知専用）
-- 購入・いいね・コメント等の操作は一切行いません。
-- CAPTCHA / アクセス制限 / 429 を検知した場合は即停止して通知します（回避しません）。
-- 通知先: Discord Webhook / LINE Messaging API（環境変数で設定）
-- 初回テスト用に --dry-run / --mock-file を備えています。
+"""メルカリ新着チェック（閲覧と通知だけ）
+
+- 購入・いいね・コメントなどの操作は一切しない。
+- アクセス制限や CAPTCHA を見つけたら、回避せずにその場で止める。
+- 結果は status.json（アプリ用）と widget.json（ウィジェット用）に書き出す。
+- Discord / LINE の通知は、環境変数が設定されている場合だけ送る。
+
+使い方:
+  python watcher.py --once                 # 1回だけチェック
+  python watcher.py --mock-file mock_items.json --dry-run   # サイトに接続せず動作確認
 """
 
 from __future__ import annotations
@@ -16,53 +19,50 @@ import os
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
-DEFAULT_WATCHLIST = Path(__file__).with_name("watchlist.json")
-DEFAULT_SEEN = Path(__file__).with_name("seen_items.json")
-DEFAULT_ENV = Path(__file__).with_name(".env")
-COMMISSION_FACTOR = 0.85  # 販売手数料10% + プロモーション5%
+HERE = Path(__file__).resolve().parent
+DEFAULT_WATCHLIST = HERE / "watchlist.json"
+DEFAULT_SEEN = HERE / "seen_items.json"
+DEFAULT_STATUS = HERE / "status.json"
+DEFAULT_WIDGET = HERE / "widget.json"
+DEFAULT_CARDS = HERE / "cards.json"
+DEFAULT_ENV = HERE / ".env"
 
+JST = timezone(timedelta(hours=9))
+COMMISSION_FACTOR = 0.85  # 販売手数料などを引いた手取りの割合
+DEFAULT_SHIPPING = 750
+DEFAULT_MIN_PROFIT = 3000
+RECENT_KEEP = 30
+SEEN_KEEP_PER_RULE = 600
+PAGE_TIMEOUT_MS = 30_000
+RESULTS_TIMEOUT_MS = 25_000
 
-def load_dotenv(path: Path) -> None:
-    if not path.exists():
-        return
-    try:
-        for raw in path.read_text(encoding="utf-8").splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, val = line.split("=", 1)
-            key = key.strip()
-            val = val.strip().strip('"').strip("'")
-            if key and key not in os.environ:
-                os.environ[key] = val
-    except Exception as exc:
-        print(f"[WARN] .env読み込み失敗: {exc}", file=sys.stderr)
-
+NO_RESULTS_TEXT = "出品された商品がありません"
 BLOCK_PATTERNS = (
     "captcha",
-    "recaptcha",
-    "hcaptcha",
-    "cloudflare",
     "verify you are human",
     "私はロボットではありません",
     "アクセスが集中",
-    "一時的に利用でき",
+    "access denied",
+    "too many requests",
 )
+DEFAULT_EXCLUDE = ("キッズ", "レディース", "子供", "ジュニア", "ジャンク", "難あり", "訳あり")
 
-AUCTION_PATTERNS = (
-    "オークション",
-    "現在価格",
-    "現在 ¥",
-    "入札",
-    "終了予定",
-)
+
+class BlockedError(RuntimeError):
+    """アクセス制限を検知した。以降のチェックはすべて止める。"""
+
+
+class FetchError(RuntimeError):
+    """1つの検索だけ失敗した。他の検索は続ける。"""
 
 
 @dataclass
@@ -72,322 +72,647 @@ class Listing:
     price: int
     url: str
     image_url: str = ""
-    raw_text: str = ""
+    is_auction: bool = False
 
+
+@dataclass
+class RuleResult:
+    name: str
+    url: str
+    checked_at: str = ""
+    found: int = 0
+    new: int = 0
+    matched: int = 0
+    seeded: bool = False
+    error: str = ""
+    skipped: dict[str, int] = field(default_factory=dict)
+
+
+# ---------------------------------------------------------------- 共通の計算
+
+def now_jst() -> datetime:
+    return datetime.now(JST).replace(microsecond=0)
+
+
+def calc_net(resale: int) -> int:
+    # 0.85 を小数で掛けると 6374.9999 のような誤差が出るので整数で計算する
+    return resale * 85 // 100
+
+
+def calc_profit(resale: int, buy: int, shipping: int) -> int:
+    return calc_net(resale) - buy - shipping
+
+
+def calc_max_buy(resale: int, shipping: int, min_profit: int) -> int:
+    return calc_net(resale) - shipping - min_profit
+
+
+def to_int(value: Any, default: int = 0) -> int:
+    """全角数字・カンマ・「円」を含む値も整数にする。"""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)):
+        return int(value)
+    text = str(value).translate(str.maketrans("０１２３４５６７８９，", "0123456789,"))
+    digits = re.sub(r"[^\d]", "", text)
+    return int(digits) if digits else default
+
+
+# ---------------------------------------------------------------- 検索URL
+
+def normalize_search_url(url: str) -> str:
+    """キーワード中の「-語」を exclude_keyword に移す。
+
+    メルカリは keyword に「-キッズ」を入れると 0 件になるため、
+    除外語は必ず exclude_keyword パラメータで渡す。
+    """
+    parts = urlsplit(url)
+    params = parse_qsl(parts.query, keep_blank_values=True)
+    keyword_tokens: list[str] = []
+    excludes: list[str] = []
+    others: list[tuple[str, str]] = []
+    for key, value in params:
+        if key == "keyword":
+            for token in value.split():
+                if token.startswith("-") and len(token) > 1:
+                    excludes.append(token[1:])
+                else:
+                    keyword_tokens.append(token)
+        elif key == "exclude_keyword":
+            excludes.extend(value.split())
+        else:
+            others.append((key, value))
+
+    ordered: list[tuple[str, str]] = []
+    if keyword_tokens:
+        ordered.append(("keyword", " ".join(keyword_tokens)))
+    unique_excludes = list(dict.fromkeys(e for e in excludes if e))
+    if unique_excludes:
+        ordered.append(("exclude_keyword", " ".join(unique_excludes)))
+    ordered.extend(others)
+    query = urlencode(ordered, quote_via=quote, safe="|,")
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+
+
+# ---------------------------------------------------------------- 一覧の解析
 
 def parse_price(text: str) -> int | None:
-    m = re.search(r"[¥￥]\s*([\d,]+)", text)
-    if not m:
+    match = re.search(r"[¥￥]\s*([\d,]+)", text or "")
+    if not match:
         return None
     try:
-        return int(m.group(1).replace(",", ""))
+        return int(match.group(1).replace(",", ""))
     except ValueError:
         return None
 
 
-def calc_max_buy(target_resale: int, shipping_cost: int, min_profit: int) -> int:
-    return int(target_resale * COMMISSION_FACTOR) - shipping_cost - min_profit
-
-
-def calc_est_profit(target_resale: int, buy_price: int, shipping_cost: int) -> int:
-    return int(target_resale * COMMISSION_FACTOR) - buy_price - shipping_cost
-
-
-def load_seen(path: Path) -> set[str]:
-    if not path.exists():
-        return set()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, list):
-            return set(str(x) for x in data)
-    except Exception as exc:
-        print(f"[WARN] seenファイル読み込み失敗: {exc}", file=sys.stderr)
-    return set()
-
-
-def save_seen(path: Path, seen: set[str], max_keep: int = 5000) -> None:
-    items = sorted(seen)[-max_keep:]
-    path.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+def listing_from_tile(row: dict[str, Any]) -> Listing | None:
+    """検索結果の1マス分（ブラウザから取り出した値）を Listing にする。"""
+    href = str(row.get("href") or "")
+    match = re.search(r"/item/(m\d+)", href) or re.search(r"/shops/product/([A-Za-z0-9]+)", href)
+    if not match:
+        return None
+    item_id = match.group(1)
+    price_text = str(row.get("price") or "")
+    price = parse_price(price_text)
+    if price is None:
+        return None
+    title = str(row.get("name") or "").strip()
+    if not title:
+        title = re.sub(r"\s*のサムネイル\s*$", "", str(row.get("alt") or "")).strip()
+    if href.startswith("http"):
+        url = href.split("?")[0]
+    elif "/shops/" in href:
+        url = f"https://jp.mercari.com/shops/product/{item_id}"
+    else:
+        url = f"https://jp.mercari.com/item/{item_id}"
+    return Listing(
+        item_id=item_id,
+        title=title or item_id,
+        price=price,
+        url=url,
+        image_url=str(row.get("img") or "").split("?")[0],
+        is_auction="現在" in price_text,
+    )
 
 
 def is_blocked_page(title: str, body_text: str, status_code: int | None = None) -> bool:
-    if status_code in (403, 429, 503):
+    if status_code in (403, 429):
         return True
     haystack = f"{title}\n{body_text[:4000]}".lower()
     return any(p in haystack for p in BLOCK_PATTERNS)
 
 
+def fold(text: str) -> str:
+    """比べるための表記ゆれ吸収: 全角/半角・大文字/小文字・空白の違いをなくす。"""
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text)).lower())
+
+
+def required_groups(rule: dict[str, Any]) -> list[list[str]]:
+    """商品名に必ず含まれるべき言葉のグループ。各グループのどれか1つが入っていればよい。
+
+    メルカリの検索は言葉がゆるく一致した商品（別ブランドのTシャツなど）も返すため、
+    商品名でもう一度確かめる。watchlist.json の "require" で指定がなければ、
+    検索キーワードの各単語をそのまま使う。
+    """
+    groups = rule.get("require")
+    if groups is None:
+        keyword = dict(parse_qsl(urlsplit(normalize_search_url(str(rule.get("url", "")))).query)).get("keyword", "")
+        groups = [[w] for w in keyword.split() if w]
+    out: list[list[str]] = []
+    for g in groups:
+        words = [g] if isinstance(g, str) else list(g)
+        words = [fold(w) for w in words if str(w).strip()]
+        if words:
+            out.append(words)
+    return out
+
+
 def should_keep(item: Listing, rule: dict[str, Any]) -> tuple[bool, str]:
-    max_price = int(rule.get("max_price", 4999))
+    max_price = to_int(rule.get("max_price"), 4999)
+    if item.is_auction:
+        return False, "オークション"
     if item.price > max_price:
-        return False, f"価格上限超え ({item.price} > {max_price})"
-
-    combined = f"{item.title} {item.raw_text}"
-    for kw in AUCTION_PATTERNS:
-        if kw in combined:
-            return False, f"オークション表記 ({kw})"
-
-    for kw in rule.get("exclude_keywords", []):
-        if kw and kw in combined:
-            return False, f"除外ワード ({kw})"
-
+        return False, "価格上限超え"
+    title = fold(item.title)
+    excludes = rule.get("exclude_keywords")
+    if excludes is None:
+        excludes = DEFAULT_EXCLUDE
+    for word in excludes:
+        if word and fold(word) in title:
+            return False, "除外ワード"
+    for group in required_groups(rule):
+        if not any(w in title for w in group):
+            return False, "商品名が条件と違う"
     return True, "OK"
 
 
+# ---------------------------------------------------------------- ブラウザ取得
+
+EXTRACT_JS = """
+() => {
+  const out = [];
+  for (const cell of document.querySelectorAll('[data-testid="item-cell"]')) {
+    const a = cell.querySelector('a[href]');
+    if (!a) continue;
+    const img = cell.querySelector('img');
+    out.push({
+      href: a.getAttribute('href') || '',
+      name: (cell.querySelector('[data-testid="thumbnail-item-name"]') || {}).innerText || '',
+      price: (cell.querySelector('[data-testid="item-tile-price"]') || {}).innerText || '',
+      alt: img ? (img.getAttribute('alt') || '') : '',
+      img: img ? (img.currentSrc || img.src || '') : ''
+    });
+  }
+  return out;
+}
+"""
+
+READY_JS = """
+() => !!document.querySelector('[data-testid="item-cell"] [data-testid="thumbnail-item-name"]')
+      || (document.body && document.body.innerText.includes('%s'))
+""" % NO_RESULTS_TEXT
+
+
+class MercariBrowser:
+    """1回のチェックで1つのブラウザを使い回す。"""
+
+    def __init__(self) -> None:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError as exc:
+            raise RuntimeError(
+                "Playwright が入っていません。次を実行してください:\n"
+                "  python -m pip install playwright\n  python -m playwright install chromium"
+            ) from exc
+        self._pw = sync_playwright().start()
+        try:
+            self._browser = self._launch()
+        except Exception:
+            self._pw.stop()
+            raise
+        self._context = self._browser.new_context(locale="ja-JP", timezone_id="Asia/Tokyo")
+
+    def _launch(self):
+        """Playwright の Chromium を使う。入っていない Windows では、標準の Edge で代わりに動かす。
+
+        WATCHER_BROWSER_CHANNEL=msedge / chrome を指定すると、最初からそのブラウザを使う。
+        """
+        channel = os.environ.get("WATCHER_BROWSER_CHANNEL", "").strip()
+        if channel:
+            return self._pw.chromium.launch(headless=True, channel=channel)
+        try:
+            return self._pw.chromium.launch(headless=True)
+        except Exception as exc:
+            if os.name != "nt" or "Executable doesn't exist" not in str(exc):
+                raise
+            print("  Playwright の Chromium が見つからないため、Edge で確認します")
+            return self._pw.chromium.launch(headless=True, channel="msedge")
+
+    def close(self) -> None:
+        try:
+            self._browser.close()
+        finally:
+            self._pw.stop()
+
+    def fetch(self, url: str, max_items: int = 30) -> list[Listing]:
+        page = self._context.new_page()
+        try:
+            response = page.goto(url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+            status = response.status if response else None
+            try:
+                page.wait_for_function(READY_JS, timeout=RESULTS_TIMEOUT_MS)
+            except Exception:
+                title = page.title()
+                body = page.inner_text("body") if page.query_selector("body") else ""
+                if is_blocked_page(title, body, status):
+                    raise BlockedError(f"アクセス制限を検知しました（HTTP {status}）")
+                raise FetchError(f"検索結果が {RESULTS_TIMEOUT_MS // 1000} 秒以内に表示されませんでした（HTTP {status}）")
+
+            title = page.title()
+            body = page.inner_text("body")
+            if is_blocked_page(title, body, status):
+                raise BlockedError(f"アクセス制限を検知しました（HTTP {status}）")
+            if NO_RESULTS_TEXT in body and not page.query_selector('[data-testid="item-cell"]'):
+                return []
+            page.wait_for_timeout(800)  # 画像や価格が入りきるまで少し待つ
+            rows = page.evaluate(EXTRACT_JS)
+        finally:
+            page.close()
+
+        listings: list[Listing] = []
+        seen_ids: set[str] = set()
+        for row in rows:
+            item = listing_from_tile(row)
+            if item and item.item_id not in seen_ids:
+                seen_ids.add(item.item_id)
+                listings.append(item)
+            if len(listings) >= max_items:
+                break
+        return listings
+
+
+# ---------------------------------------------------------------- 保存データ
+
+def read_json(path: Path, default: Any) -> Any:
+    if not path.exists():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"[WARN] {path.name} を読めませんでした: {exc}", file=sys.stderr)
+        return default
+
+
+def write_json(path: Path, data: Any) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def load_seen(path: Path) -> dict[str, dict[str, str]]:
+    """検索ごとに「見たことのある商品ID → 初めて見た日時」を持つ。"""
+    data = read_json(path, {})
+    if isinstance(data, dict) and isinstance(data.get("rules"), dict):
+        return {str(k): dict(v) for k, v in data["rules"].items() if isinstance(v, dict)}
+    return {}  # 旧形式（IDの配列）は使わない。初回扱いで記録し直す
+
+
+def save_seen(path: Path, seen: dict[str, dict[str, str]]) -> None:
+    trimmed = {}
+    for rule, ids in seen.items():
+        newest = sorted(ids.items(), key=lambda kv: kv[1])[-SEEN_KEEP_PER_RULE:]
+        trimmed[rule] = dict(newest)
+    write_json(path, {"version": 2, "rules": trimmed})
+
+
+def load_cards(path: Path) -> dict[str, Any]:
+    data = read_json(path, {})
+    if isinstance(data, list):  # 旧形式
+        return {"items": data}
+    return data if isinstance(data, dict) else {}
+
+
+# ---------------------------------------------------------------- 通知
+
 def post_json(url: str, payload: dict[str, Any], headers: dict[str, str] | None = None) -> None:
-    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req_headers = {"Content-Type": "application/json", "User-Agent": "mercari-alert-watcher/1.0"}
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req_headers = {"Content-Type": "application/json", "User-Agent": "mercari-tools-watcher/2.0"}
     if headers:
         req_headers.update(headers)
-    req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        resp.read()
+    request = urllib.request.Request(url, data=body, headers=req_headers, method="POST")
+    with urllib.request.urlopen(request, timeout=15) as response:
+        response.read()
 
 
-def notify_discord(webhook_url: str, item: Listing, rule: dict[str, Any]) -> None:
-    resale = int(rule.get("target_resale", 0) or 0)
-    shipping = int(rule.get("shipping_cost", 750))
-    min_profit = int(rule.get("min_profit", 3000))
-    fields = [
-        {"name": "仕入価格", "value": f"¥{item.price:,}", "inline": True},
-    ]
-    if resale > 0:
-        max_buy = calc_max_buy(resale, shipping, min_profit)
-        est_profit = calc_est_profit(resale, item.price, shipping)
-        fields.append({"name": "想定売値", "value": f"¥{resale:,}", "inline": True})
-        fields.append({"name": "想定利益", "value": f"¥{est_profit:,}", "inline": True})
-        fields.append({"name": f"目標上限（利益¥{min_profit:,}）", "value": f"¥{max_buy:,}以下", "inline": False})
+def notify_text(entry: dict[str, Any]) -> str:
+    lines = [f"【新着】{entry['rule']}", entry["title"], f"価格 {entry['price']:,}円"]
+    if entry.get("resale"):
+        lines.append(
+            f"見込み売値 {entry['resale']:,}円 → 利益 {entry['profit']:,}円"
+            f"（{entry['max_buy']:,}円以下なら利益{entry['min_profit']:,}円以上）"
+        )
+    lines.append(entry["url"])
+    return "\n".join(lines)
 
-    embed: dict[str, Any] = {
-        "title": item.title[:240],
+
+def send_notifications(entry: dict[str, Any]) -> list[str]:
+    """送れなかった通知先の説明を返す（空なら全部成功か、設定なし）。"""
+    problems: list[str] = []
+    webhook = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    if webhook:
+        embed: dict[str, Any] = {
+            "title": entry["title"][:240],
+            "url": entry["url"],
+            "description": f"{entry['rule']}\n価格 **{entry['price']:,}円**",
+            "color": 0x2E7D4F if entry.get("profit", 0) >= entry.get("min_profit", DEFAULT_MIN_PROFIT) else 0x6B6B6B,
+        }
+        if entry.get("resale"):
+            embed["description"] += (
+                f"\n見込み売値 {entry['resale']:,}円 → 利益 **{entry['profit']:,}円**"
+                f"\n{entry['max_buy']:,}円以下なら利益{entry['min_profit']:,}円以上"
+            )
+        if entry.get("image"):
+            embed["thumbnail"] = {"url": entry["image"]}
+        embed["footer"] = {"text": "購入前に商品ページで状態・サイズ・送料を確認してください"}
+        try:
+            post_json(webhook, {"embeds": [embed]})
+        except (urllib.error.URLError, TimeoutError) as exc:
+            problems.append(f"Discord: {exc}")
+
+    token = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN", "").strip()
+    user_id = os.environ.get("LINE_USER_ID", "").strip()
+    if token and user_id:
+        try:
+            post_json(
+                "https://api.line.me/v2/bot/message/push",
+                {"to": user_id, "messages": [{"type": "text", "text": notify_text(entry)[:4900]}]},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        except (urllib.error.URLError, TimeoutError) as exc:
+            problems.append(f"LINE: {exc}")
+    return problems
+
+
+# ---------------------------------------------------------------- 1回分のチェック
+
+def make_entry(item: Listing, rule: dict[str, Any], found_at: str) -> dict[str, Any]:
+    resale = to_int(rule.get("target_resale"))
+    shipping = to_int(rule.get("shipping_cost"), DEFAULT_SHIPPING)
+    min_profit = to_int(rule.get("min_profit"), DEFAULT_MIN_PROFIT)
+    entry: dict[str, Any] = {
+        "id": item.item_id,
+        "title": item.title,
+        "price": item.price,
         "url": item.url,
-        "description": f"検索条件: **{rule.get('name', '無題')}**",
-        "color": 0x22C55E if (resale > 0 and calc_est_profit(resale, item.price, shipping) >= min_profit) else 0x3B82F6,
-        "fields": fields,
-        "footer": {"text": "通知専用・購入前に商品ページで状態/サイズ/真贋を確認してください"},
+        "image": item.image_url,
+        "rule": str(rule.get("name", "")),
+        "found_at": found_at,
+        "shipping": shipping,
+        "min_profit": min_profit,
     }
-    if item.image_url:
-        embed["thumbnail"] = {"url": item.image_url}
-
-    post_json(webhook_url, {"embeds": [embed]})
-
-
-def notify_line(channel_token: str, user_id: str, item: Listing, rule: dict[str, Any]) -> None:
-    resale = int(rule.get("target_resale", 0) or 0)
-    shipping = int(rule.get("shipping_cost", 750))
-    min_profit = int(rule.get("min_profit", 3000))
-    lines = [
-        f"【新着】{rule.get('name', '')}",
-        item.title,
-        f"価格: ¥{item.price:,}",
-    ]
     if resale > 0:
-        est_profit = calc_est_profit(resale, item.price, shipping)
-        max_buy = calc_max_buy(resale, shipping, min_profit)
-        lines.append(f"想定売値: ¥{resale:,} / 想定利益: ¥{est_profit:,}")
-        lines.append(f"目標仕入上限: ¥{max_buy:,}以下")
-    lines.append(item.url)
-
-    payload = {
-        "to": user_id,
-        "messages": [{"type": "text", "text": "\n".join(lines)[:4900]}],
-    }
-    post_json(
-        "https://api.line.me/v2/bot/message/push",
-        payload,
-        headers={"Authorization": f"Bearer {channel_token}"},
-    )
+        entry["resale"] = resale
+        entry["profit"] = calc_profit(resale, item.price, shipping)
+        entry["max_buy"] = calc_max_buy(resale, shipping, min_profit)
+    return entry
 
 
-def notify_all(item: Listing, rule: dict[str, Any], dry_run: bool) -> None:
-    resale = int(rule.get("target_resale", 0) or 0)
-    shipping = int(rule.get("shipping_cost", 750))
-    min_profit = int(rule.get("min_profit", 3000))
-    extra = ""
-    if resale > 0:
-        est_profit = calc_est_profit(resale, item.price, shipping)
-        max_buy = calc_max_buy(resale, shipping, min_profit)
-        extra = f" | 想定売値 ¥{resale:,} | 想定利益 ¥{est_profit:,} | 上限 ¥{max_buy:,}"
-
-    print(f"[NEW] ({rule.get('name', '')}) ¥{item.price:,} {item.title}{extra}\n      {item.url}")
-    if dry_run:
-        return
-
-    discord_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
-    if discord_url:
-        try:
-            notify_discord(discord_url, item, rule)
-        except urllib.error.URLError as exc:
-            print(f"[WARN] Discord通知失敗: {exc}", file=sys.stderr)
-
-    line_token = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN", "").strip()
-    line_uid = os.environ.get("LINE_USER_ID", "").strip()
-    if line_token and line_uid:
-        try:
-            notify_line(line_token, line_uid, item, rule)
-        except urllib.error.URLError as exc:
-            print(f"[WARN] LINE通知失敗: {exc}", file=sys.stderr)
-
-
-def fetch_with_playwright(url: str, max_items: int = 20) -> list[Listing]:
-    try:
-        from playwright.sync_api import sync_playwright
-    except ImportError as exc:
-        raise RuntimeError(
-            "Playwright が未インストールです。以下のコマンドを実行してください:\n"
-            "  pip install playwright && playwright install chromium"
-        ) from exc
-
-    listings: list[Listing] = []
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        context = browser.new_context(locale="ja-JP")
-        page = context.new_page()
-        try:
-            resp = page.goto(url, wait_until="domcontentloaded", timeout=30000)
-            status = resp.status if resp else None
-            page.wait_for_timeout(3500)
-            title = page.title()
-            body_text = page.inner_text("body")
-            if is_blocked_page(title, body_text, status):
-                raise RuntimeError(f"アクセス制限/CAPTCHAを検知しました (HTTP {status})。監視を安全停止します。")
-
-            raw_items = page.evaluate(
-                """(maxItems) => {
-                    const anchors = Array.from(document.querySelectorAll('a[href*="/item/m"]'));
-                    const seen = new Set();
-                    const out = [];
-                    for (const a of anchors) {
-                        const href = a.href || '';
-                        const m = href.match(/\\/item\\/(m\\d+)/);
-                        if (!m || seen.has(m[1])) continue;
-                        seen.add(m[1]);
-                        const text = (a.innerText || '').trim();
-                        const img = a.querySelector('img');
-                        const alt = img ? (img.getAttribute('alt') || '') : '';
-                        const src = img ? (img.currentSrc || img.src || '') : '';
-                        out.push({ id: m[1], url: `https://jp.mercari.com/item/${m[1]}`, text, alt, src });
-                        if (out.length >= maxItems) break;
-                    }
-                    return out;
-                }""",
-                max_items,
-            )
-            for row in raw_items:
-                price = parse_price(row["text"])
-                if price is None:
-                    continue
-                item_title = row["alt"].strip() or row["text"].splitlines()[0].strip()
-                item_title = re.sub(r"\s*のサムネイル\s*$", "", item_title)
-                listings.append(
-                    Listing(
-                        item_id=row["id"],
-                        title=item_title,
-                        price=price,
-                        url=row["url"],
-                        image_url=row["src"],
-                        raw_text=row["text"],
-                    )
-                )
-        finally:
-            browser.close()
-    return listings
-
-
-def load_mock_items(path: Path) -> dict[str, list[Listing]]:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    out: dict[str, list[Listing]] = {}
-    for rule_name, rows in data.items():
-        out[rule_name] = [
-            Listing(
-                item_id=str(r["item_id"]),
-                title=str(r["title"]),
-                price=int(r["price"]),
-                url=str(r["url"]),
-                image_url=str(r.get("image_url", "")),
-                raw_text=str(r.get("raw_text", "")),
-            )
-            for r in rows
-        ]
-    return out
+SLEEP = time.sleep
 
 
 def run_cycle(
     config: dict[str, Any],
+    *,
     seen_path: Path,
-    dry_run: bool,
+    status_path: Path,
+    widget_path: Path,
+    cards_path: Path,
+    dry_run: bool = False,
     mock_data: dict[str, list[Listing]] | None = None,
-) -> int:
+    fetcher: Any = None,
+) -> dict[str, Any]:
+    """全部の検索を1回ずつ確認し、status（dict）を返す。"""
     seen = load_seen(seen_path)
-    delay = max(5, int(config.get("delay_between_queries_seconds", 12)))
-    rules = config.get("items", [])
-    notified = 0
+    previous = read_json(status_path, {})
+    recent: list[dict[str, Any]] = list(previous.get("recent", [])) if isinstance(previous, dict) else []
+    delay = max(5, to_int(config.get("delay_between_queries_seconds"), 12))
+    rules = [r for r in config.get("items", []) if isinstance(r, dict) and r.get("enabled", True)]
+    results: list[RuleResult] = []
+    problems: list[str] = []
+    blocked = ""
 
-    for idx, rule in enumerate(rules):
-        name = rule.get("name", f"rule-{idx+1}")
-        url = rule.get("url", "")
-        print(f"[{datetime.now().strftime('%H:%M:%S')}] チェック中: {name}")
-
-        if mock_data is not None:
-            found = mock_data.get(name, [])
-        else:
-            found = fetch_with_playwright(url)
-
-        for item in found:
-            if item.item_id in seen:
-                continue
-            ok, reason = should_keep(item, rule)
-            seen.add(item.item_id)
-            if not ok:
-                print(f"  [SKIP] {item.item_id} ¥{item.price:,} — {reason}")
-                continue
-            notify_all(item, rule, dry_run=dry_run)
-            notified += 1
-
-        if mock_data is None and idx < len(rules) - 1:
-            time.sleep(delay)
-
-    if not dry_run:
-        save_seen(seen_path, seen)
-    else:
-        print(f"[DRY-RUN] seenファイルは更新していません（通知対象: {notified}件）")
-    return notified
-
-
-def main() -> int:
-    load_dotenv(DEFAULT_ENV)
-    parser = argparse.ArgumentParser(description="メルカリ新着監視＆Discord/LINE通知ボット（通知専用）")
-    parser.add_argument("--watchlist", type=Path, default=DEFAULT_WATCHLIST, help="監視リストJSONのパス")
-    parser.add_argument("--seen", type=Path, default=DEFAULT_SEEN, help="通知済みID保存ファイルのパス")
-    parser.add_argument("--once", action="store_true", help="1回だけチェックして終了（タスクスケジューラ用）")
-    parser.add_argument("--dry-run", action="store_true", help="通知送信・seen更新をせず標準出力のみ")
-    parser.add_argument("--mock-file", type=Path, default=None, help="テスト用モックJSONを読み込んで動作確認")
-    args = parser.parse_args()
-
-    if not args.watchlist.exists():
-        print(f"[ERROR] 監視リストが見つかりません: {args.watchlist}", file=sys.stderr)
-        return 1
-
-    config = json.loads(args.watchlist.read_text(encoding="utf-8"))
-    mock_data = load_mock_items(args.mock_file) if args.mock_file else None
-    interval = max(300, int(config.get("poll_interval_seconds", 900)))
+    browser = None
+    if mock_data is None and fetcher is None and rules:
+        browser = MercariBrowser()
+        fetcher = browser.fetch
 
     try:
-        if args.once or mock_data is not None:
-            run_cycle(config, args.seen, dry_run=args.dry_run, mock_data=mock_data)
-            return 0
+        for index, rule in enumerate(rules):
+            name = str(rule.get("name") or f"検索{index + 1}")
+            url = normalize_search_url(str(rule.get("url", "")))
+            result = RuleResult(name=name, url=url, checked_at=now_jst().isoformat())
+            results.append(result)
+            if blocked:
+                result.error = "アクセス制限のため未確認"
+                continue
+            if fetcher is not None and mock_data is None and index > 0:
+                SLEEP(delay)  # 失敗した直後も含めて、必ず間隔をあける
+            print(f"[{now_jst():%H:%M:%S}] 確認中: {name}")
+            try:
+                found = mock_data.get(name, []) if mock_data is not None else fetcher(url)
+            except BlockedError as exc:
+                blocked = str(exc)
+                result.error = blocked
+                print(f"  [STOP] {blocked}", file=sys.stderr)
+                continue
+            except Exception as exc:  # 1つの検索の失敗で全体を止めない
+                result.error = str(exc).splitlines()[0][:200]
+                print(f"  [ERROR] {result.error}", file=sys.stderr)
+                continue
 
-        print(f"監視開始（間隔: {interval}秒、Ctrl+C で停止）")
+            result.found = len(found)
+            rule_seen = seen.get(name)
+            first_time = rule_seen is None
+            rule_seen = rule_seen or {}
+            stamp = now_jst().isoformat()
+            for item in found:
+                if item.item_id in rule_seen:
+                    continue
+                rule_seen[item.item_id] = stamp
+                result.new += 1
+                if first_time:
+                    continue  # 初回は今ある出品を記録するだけ（通知の洪水を防ぐ）
+                keep, reason = should_keep(item, rule)
+                if not keep:
+                    result.skipped[reason] = result.skipped.get(reason, 0) + 1
+                    continue
+                entry = make_entry(item, rule, stamp)
+                result.matched += 1
+                recent.insert(0, entry)
+                print(f"  [NEW] {item.price:,}円 {item.title} {item.url}")
+                if not dry_run:
+                    problems.extend(send_notifications(entry))
+            result.seeded = first_time
+            seen[name] = rule_seen
+            if first_time:
+                print(f"  初回のため {result.new} 件を記録しました（通知はしません）")
+
+    finally:
+        if browser:
+            browser.close()
+
+    errors = [r for r in results if r.error]
+    if blocked:
+        message = f"止めました: {blocked}"
+    elif errors and len(errors) == len(results):
+        message = "すべての検索で取得に失敗しました"
+    elif errors:
+        message = f"{len(errors)}件の検索で取得に失敗しました"
+    elif not results:
+        message = "監視する検索がありません"
+    else:
+        message = "正常"
+
+    status = {
+        "version": 2,
+        "updated_at": now_jst().isoformat(),
+        "ok": not errors and not blocked,
+        "message": message,
+        "notify_problems": sorted(set(problems))[:5],
+        "rules": [asdict(r) for r in results],
+        "recent": recent[:RECENT_KEEP],
+    }
+    if not dry_run:
+        save_seen(seen_path, seen)
+        write_json(status_path, status)
+        write_json(widget_path, build_widget(status, load_cards(cards_path)))
+    else:
+        print("[DRY-RUN] ファイルは書き換えていません")
+    return status
+
+
+def build_widget(status: dict[str, Any], cards: dict[str, Any]) -> dict[str, Any]:
+    """スマホのウィジェットがそのまま表示できる小さな要約。"""
+    min_profit = to_int(cards.get("min_profit"), DEFAULT_MIN_PROFIT)
+    picks = []
+    for card in cards.get("items", []):
+        if not isinstance(card, dict) or card.get("state") == "sold":
+            continue
+        price = to_int(card.get("price", card.get("buy")))
+        resale = to_int(card.get("resale"))
+        shipping = to_int(card.get("shipping"), DEFAULT_SHIPPING)
+        picks.append({
+            "title": card.get("title", ""),
+            "price": price,
+            "profit": calc_profit(resale, price, shipping),
+            "max_buy": calc_max_buy(resale, shipping, min_profit),
+            "url": card.get("url", ""),
+            "image": card.get("image", ""),
+        })
+    picks.sort(key=lambda c: c["profit"], reverse=True)
+    qualified = sum(1 for c in picks if c["profit"] >= min_profit)
+    return {
+        "version": 1,
+        "updated_at": status.get("updated_at", ""),
+        "check_ok": bool(status.get("ok")),
+        "check_message": status.get("message", ""),
+        "min_profit": min_profit,
+        "candidates": {"qualified": qualified, "waiting": len(picks) - qualified, "top": picks[:3]},
+        "recent": [
+            {k: e.get(k) for k in ("title", "price", "profit", "url", "image", "found_at", "rule")}
+            for e in status.get("recent", [])[:3]
+        ],
+    }
+
+
+# ---------------------------------------------------------------- 入口
+
+def load_dotenv(path: Path) -> None:
+    if not path.exists():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key and key not in os.environ:
+            os.environ[key] = value.strip().strip('"').strip("'")
+
+
+def load_mock_items(path: Path) -> dict[str, list[Listing]]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return {
+        name: [
+            Listing(
+                item_id=str(r["item_id"]),
+                title=str(r["title"]),
+                price=to_int(r["price"]),
+                url=str(r["url"]),
+                image_url=str(r.get("image_url", "")),
+                is_auction=bool(r.get("is_auction", False)),
+            )
+            for r in rows
+        ]
+        for name, rows in data.items()
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    # 進み具合をすぐ表示する（Actions のログやタスクスケジューラでも途中経過が見えるように）。
+    # Windows の標準の文字コードでは日本語の表示で落ちることがあるので UTF-8 にそろえる。
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", line_buffering=True)
+        except (AttributeError, ValueError):
+            pass
+    load_dotenv(DEFAULT_ENV)
+    parser = argparse.ArgumentParser(description="メルカリ新着チェック（閲覧と通知だけ）")
+    parser.add_argument("--watchlist", type=Path, default=DEFAULT_WATCHLIST)
+    parser.add_argument("--seen", type=Path, default=DEFAULT_SEEN)
+    parser.add_argument("--status", type=Path, default=DEFAULT_STATUS)
+    parser.add_argument("--widget", type=Path, default=DEFAULT_WIDGET)
+    parser.add_argument("--cards", type=Path, default=DEFAULT_CARDS)
+    parser.add_argument("--once", action="store_true", help="1回だけ確認して終わる")
+    parser.add_argument("--dry-run", action="store_true", help="通知もファイル更新もしない")
+    parser.add_argument("--mock-file", type=Path, help="サイトに接続せず、このJSONを検索結果として使う")
+    args = parser.parse_args(argv)
+
+    if not args.watchlist.exists():
+        print(f"[ERROR] 監視リストがありません: {args.watchlist}", file=sys.stderr)
+        return 1
+    config = read_json(args.watchlist, {})
+    mock = load_mock_items(args.mock_file) if args.mock_file else None
+    interval = max(600, to_int(config.get("poll_interval_seconds"), 1800))
+    paths = dict(seen_path=args.seen, status_path=args.status, widget_path=args.widget, cards_path=args.cards)
+
+    def one() -> int:
+        status = run_cycle(config, dry_run=args.dry_run, mock_data=mock, **paths)
+        print(f"結果: {status['message']}")
+        if status["message"].startswith("止めました"):
+            return 2
+        if status["message"] == "すべての検索で取得に失敗しました":
+            return 1
+        return 0
+
+    try:
+        if args.once or mock is not None:
+            return one()
+        print(f"{interval}秒ごとに確認します（Ctrl+C で終了）")
         while True:
-            run_cycle(config, args.seen, dry_run=args.dry_run, mock_data=None)
-            print(f"次回チェックまで {interval} 秒待機します...")
+            code = one()
+            if code == 2:
+                return code
             time.sleep(interval)
     except KeyboardInterrupt:
-        print("\n停止しました。")
+        print("\n終了しました")
         return 0
     except RuntimeError as exc:
-        print(f"[STOP] {exc}", file=sys.stderr)
-        return 2
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

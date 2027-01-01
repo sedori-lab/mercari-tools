@@ -19,10 +19,14 @@ if (-not (Test-Path $BatPath)) {
 }
 
 $SafeMinutes = [Math]::Max(15, $IntervalMinutes)
-$Action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$BatPath`"" -WorkingDirectory $BaseDir
+# /auto: 失敗しても画面を止めない（止めると次の回が始まらなくなる）
+$Action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"`"$BatPath`" /auto`"" -WorkingDirectory $BaseDir
 $Trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes $SafeMinutes)
-$Settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+# 前の回が終わっていなければ新しい回は始めない。20分で打ち切る（固まったままになるのを防ぐ）
+$Settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 20)
 
 Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Force | Out-Null
-Write-Host "登録完了: $TaskName（${SafeMinutes}分間隔・通知専用）"
+Write-Host "登録しました: $TaskName（${SafeMinutes}分おき・見るだけで購入などはしません）"
+Write-Host "スマホのアプリにも結果を出すには、.env に PUSH_RESULTS=1 を書いてください（git と gh auth login が必要）"
 Write-Host "解除するには: powershell -ExecutionPolicy Bypass -File .\register_task.ps1 -Unregister"

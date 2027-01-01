@@ -1,10 +1,24 @@
 {
-  "name": "メルカリせどり ハブ",
-  "short_name": "せどりハブ",
-  "description": "弱いタイトル検索ランチャー＆おすすめ候補カード管理",
+  "name": "せどり帳",
+  "short_name": "せどり帳",
+  "description": "メルカリ古着の仕入れ候補・検索・利益計算・新着通知",
   "start_url": "./index.html",
+  "scope": "./",
   "display": "standalone",
-  "background_color": "#0f1115",
-  "theme_color": "#0f1115",
-  "lang": "ja"
+  "background_color": "#f4f2ec",
+  "theme_color": "#f4f2ec",
+  "lang": "ja",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
 }

@@ -1,32 +1,88 @@
-[
-  {
-    "title": "STUSSY 白コーチジャケット（背面クローバー）M",
-    "url": "https://jp.mercari.com/item/m17632161253",
-    "image": "",
-    "buy": 2500,
-    "resale": 6800,
-    "shipping": 750,
-    "status": "判断待ち・基準まで470円不足",
-    "note": "白クローバーSのSOLDは6,800円、茶系Mは7,910円。2,030円以下なら利益3,000円に到達。"
-  },
-  {
-    "title": "Champion リバースウィーブ YALE USA製・赤単タグ S",
-    "url": "https://jp.mercari.com/item/m26502595800",
-    "image": "",
-    "buy": 4999,
-    "resale": 9400,
-    "shipping": 750,
-    "status": "判断待ち・別プリント参考値",
-    "note": "近いYALEのSOLDは6,800〜14,900円（中央値12,000円なら利益4,451円）。4,240円以下が安全圏。"
-  },
-  {
-    "title": "90s POLO SPORT ハーフジップスウェット M",
-    "url": "https://jp.mercari.com/item/m45193141616",
-    "image": "",
-    "buy": 3500,
-    "resale": 7500,
-    "shipping": 750,
-    "status": "判断待ち・基準まで875円不足",
-    "note": "送料込み・状態確認済み。2,625円以下で買えれば利益3,000円に到達。"
-  }
-]
+{
+  "version": 2,
+  "checked_at": "2027-01-02T00:40:00+09:00",
+  "min_profit": 3000,
+  "note": "利益 = 見込み売値×0.85 − 仕入価格 − 送料。見込み売値は同じ型の売り切れ価格の低め〜中央で設定。",
+  "items": [
+    {
+      "id": "m17632161253",
+      "title": "STUSSY 白コーチジャケット（背面クローバー）",
+      "size": "M",
+      "url": "https://jp.mercari.com/item/m17632161253",
+      "image": "https://static.mercdn.net/item/detail/orig/photos/m17632161253_2.jpg",
+      "price": 2500,
+      "resale": 6800,
+      "shipping": 750,
+      "state": "wait",
+      "listed": "2か月前",
+      "reason": "同じデザインの売り切れが1件しかなく、根拠が弱い",
+      "sold_refs": [
+        {
+          "url": "https://jp.mercari.com/item/m41921954273",
+          "price": 6800,
+          "note": "白S・背面クローバー（同じデザイン）"
+        }
+      ]
+    },
+    {
+      "id": "m26502595800",
+      "title": "Champion リバースウィーブ YALE（USA製・赤単タグ）",
+      "size": "S",
+      "url": "https://jp.mercari.com/item/m26502595800",
+      "image": "https://static.mercdn.net/thumb/item/webp/m26502595800_1.jpg",
+      "price": 4999,
+      "resale": 9400,
+      "shipping": 750,
+      "state": "wait",
+      "listed": "1日前",
+      "reason": "紋章が大きい別プリント。近いデザインの価格は参考値。袖口の白い点は写真で判断できない",
+      "sold_refs": [
+        {
+          "url": "https://jp.mercari.com/item/m86336068904",
+          "price": 14900,
+          "note": "S・文字と小さい紋章"
+        },
+        {
+          "url": "https://jp.mercari.com/item/m20233817041",
+          "price": 12000,
+          "note": "L・文字と小さい紋章"
+        },
+        {
+          "url": "https://jp.mercari.com/item/m14765578469",
+          "price": 6800,
+          "note": "L・プリントにひび割れ"
+        }
+      ]
+    },
+    {
+      "id": "m45193141616",
+      "title": "90s POLO SPORT ハーフジップスウェット（マスタード）",
+      "size": "M",
+      "url": "https://jp.mercari.com/item/m45193141616",
+      "image": "https://static.mercdn.net/thumb/item/webp/m45193141616_1.jpg",
+      "price": 3500,
+      "resale": 7500,
+      "shipping": 750,
+      "state": "wait",
+      "listed": "確認時点で販売中",
+      "reason": "同じ型（左胸ロゴ＋星条旗・ペルー製）の売り切れが7,500円で、利益が基準に届かない",
+      "sold_refs": [
+        {
+          "url": "https://jp.mercari.com/item/m37026395300",
+          "price": 7500,
+          "note": "グレーM・同じ型"
+        },
+        {
+          "url": "https://jp.mercari.com/item/m34216188722",
+          "price": 10780,
+          "note": "黄M・中央ロゴ（別デザイン）"
+        },
+        {
+          "url": "https://jp.mercari.com/item/m78166083088",
+          "price": 11500,
+          "note": "紺M・新品（状態が違う）"
+        }
+      ]
+    }
+  ]
+}
